@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -44,6 +44,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const { activePage, setActivePage, liveCamStatus, selectedSession } = useClassroomSession();
+  const [mobileMounted, setMobileMounted] = useState(mobileOpen);
+  const [mobileVisible, setMobileVisible] = useState(false);
+
+  useEffect(() => {
+    if (mobileOpen) {
+      setMobileMounted(true);
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setMobileVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setMobileVisible(false);
+    const timer = window.setTimeout(() => setMobileMounted(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [mobileOpen]);
 
   const handleSelect = (key: NavPageKey) => {
     setActivePage(key);
@@ -51,56 +71,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderNavList = (isCollapsed: boolean) => (
-    <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto" aria-label="Primary Navigation">
+    <nav
+      className="flex-1 flex flex-col gap-1 px-3 py-3 overflow-y-auto overflow-x-hidden"
+      aria-label="Primary Navigation"
+    >
       {NAV_ITEMS.map((item) => {
         const Icon = NAV_ICONS[item.key];
         const isActive = activePage === item.key;
         const showLiveDot =
           item.key === 'live' && (liveCamStatus === 'active' || selectedSession?.status === 'ACTIVE');
 
-        const btn = (
-          <button
+        return (
+          <Tooltip
             key={item.key}
-            type="button"
-            onClick={() => handleSelect(item.key)}
-            aria-current={isActive ? 'page' : undefined}
-            className={cn(
-              'w-full flex items-center gap-3 px-3 h-9 rounded-lg text-[13px] transition-all duration-150 ease-out relative',
-              isActive
-                ? 'bg-[#F7F7F8] text-[#111111] font-medium'
-                : 'text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8]/70',
-              isCollapsed && 'justify-center px-0'
-            )}
+            content={item.label}
+            side="right"
+            disabled={!isCollapsed}
+            fullWidth
+            offset={16}
           >
-            <Icon
-              strokeWidth={1.5}
+            <button
+              type="button"
+              onClick={() => handleSelect(item.key)}
+              aria-current={isActive ? 'page' : undefined}
+              aria-label={isCollapsed ? item.label : undefined}
               className={cn(
-                'w-4 h-4 shrink-0 transition-colors',
-                isActive ? 'text-[#111111]' : 'text-[#6E6E73]'
+                'group w-full flex items-center px-3 h-9 rounded-lg text-[13px] transition-[background-color,color,transform] duration-150 ease-apple active:scale-[0.98] relative overflow-hidden',
+                isActive
+                  ? 'bg-[#F7F7F8] text-[#111111] font-medium'
+                  : 'text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8]/70'
               )}
-            />
-            {!isCollapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
-            {showLiveDot && (
-              <span
+            >
+              <Icon
+                strokeWidth={1.5}
                 className={cn(
-                  'w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0',
-                  liveCamStatus === 'active' && 'animate-pulse',
-                  isCollapsed && 'absolute top-2 right-2'
+                  'w-4 h-4 shrink-0 transition-[color,transform] duration-150 ease-apple group-hover:scale-105 group-active:scale-95',
+                  isActive ? 'text-[#111111]' : 'text-[#6E6E73] group-hover:text-[#111111]'
                 )}
               />
-            )}
-          </button>
+              <span
+                className={cn(
+                  'truncate text-left whitespace-nowrap transition-[opacity,max-width,margin] duration-200 ease-out',
+                  isCollapsed
+                    ? 'max-w-0 ml-0 opacity-0 pointer-events-none'
+                    : 'flex-1 max-w-[160px] ml-3 opacity-100'
+                )}
+              >
+                {item.label}
+              </span>
+              {showLiveDot && (
+                <span
+                  className={cn(
+                    'w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0 transition-all duration-150',
+                    liveCamStatus === 'active' && 'animate-pulse',
+                    isCollapsed && 'absolute top-2 right-2'
+                  )}
+                />
+              )}
+            </button>
+          </Tooltip>
         );
-
-        if (isCollapsed) {
-          return (
-            <Tooltip key={item.key} content={item.label} side="right">
-              <div className="w-full">{btn}</div>
-            </Tooltip>
-          );
-        }
-
-        return btn;
       })}
     </nav>
   );
@@ -110,28 +140,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={cn(
-          'hidden md:flex flex-col shrink-0 bg-white border-r border-[#E5E5E7] h-screen sticky top-0 transition-[width] duration-150 ease-out no-print z-30',
-          collapsed ? 'w-[68px]' : 'w-[232px]'
+          'hidden md:flex flex-col shrink-0 bg-white border-r border-[#E5E5E7] h-screen sticky top-0 transition-[width] duration-200 ease-out no-print z-30 overflow-hidden',
+          collapsed ? 'w-[65px]' : 'w-[232px]'
         )}
       >
-        <div
-          className={cn(
-            'h-14 border-b border-[#E5E5E7] flex items-center shrink-0',
-            collapsed ? 'justify-center px-2' : 'justify-between px-4'
-          )}
-        >
-          {!collapsed && (
-            <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#111111] truncate">
-              ClassroomAI
-            </span>
-          )}
+        <div className="h-14 border-b border-[#E5E5E7] px-3 flex items-center justify-between shrink-0 overflow-hidden">
+          <span
+            className={cn(
+              'text-[15px] font-semibold tracking-[-0.02em] text-[#111111] truncate whitespace-nowrap transition-[opacity,max-width,padding] duration-200 ease-out',
+              collapsed ? 'max-w-0 pl-0 opacity-0 pointer-events-none' : 'max-w-[150px] pl-1.5 opacity-100'
+            )}
+          >
+            ClassroomAI
+          </span>
 
           <button
             type="button"
             onClick={onToggleCollapse}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="p-1.5 rounded-lg text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] transition-colors"
+            className="w-10 h-9 flex items-center justify-center rounded-lg text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] ui-interactive shrink-0"
           >
             {collapsed ? (
               <PanelLeftOpen className="w-4 h-4" strokeWidth={1.5} />
@@ -145,14 +173,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </aside>
 
       {/* Mobile Slide-Over Sidebar Drawer */}
-      {mobileOpen && (
+      {mobileMounted && (
         <div
-          className="fixed inset-0 z-50 bg-[#111111]/25 md:hidden flex no-print"
+          className={cn(
+            'fixed inset-0 z-50 bg-[#111111]/25 md:hidden flex no-print transition-opacity duration-200 ease-apple',
+            mobileVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          )}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onCloseMobile();
           }}
         >
-          <aside className="w-[248px] max-w-[82vw] h-full bg-white border-r border-[#E5E5E7] shadow-elevated flex flex-col">
+          <aside
+            className={cn(
+              'w-[248px] max-w-[82vw] h-full bg-white border-r border-[#E5E5E7] shadow-elevated flex flex-col transition-transform duration-240 ease-apple will-change-transform',
+              mobileVisible ? 'translate-x-0' : '-translate-x-full'
+            )}
+          >
             <div className="h-14 px-4 border-b border-[#E5E5E7] flex items-center justify-between shrink-0">
               <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#111111]">
                 ClassroomAI
@@ -161,7 +197,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close navigation menu"
-                className="p-1.5 rounded-lg text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8]"
+                className="p-1.5 rounded-lg text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] ui-interactive"
               >
                 <X className="w-4 h-4" strokeWidth={1.5} />
               </button>

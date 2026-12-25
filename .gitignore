@@ -70,3 +70,39 @@ results/
 
 # AI model files intentionally included
 # Do not ignore .onnx, .pt, .pth or .weights
+
+# Classroom video samples and recordings
+clips/
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Student biometric and enrollment data
+enrollment/
+**/enrollment/
+embeddings/
+**/embeddings/
+face_data/
+**/face_data/
+
+# Student photographs
+student_photos/
+**/student_photos/
+
+# Classroom video samples
+clips/
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Student biometric data
+enrollment/
+**/enrollment/
+embeddings/
+**/embeddings/
+face_data/
+**/face_data/
+student_photos/
+**/student_photos/

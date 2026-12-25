@@ -65,27 +65,30 @@ class StudentTracker:
         model_path: Optional[str] = None,
         conf_threshold: float = 0.12,
         iou_threshold: float = 0.45,
-        max_occlusion_frames: int = 30,
+        max_occlusion_frames: int = 45,
         device: str = "cpu",
         track_classroom_objects: bool = False,
+        imgsz: Optional[int] = None,
     ):
         """
         Initialize StudentTracker.
 
         Args:
             model_path: Path to YOLO weights (.pt)
-            conf_threshold: Minimum confidence threshold
+            conf_threshold: Minimum confidence threshold for initializing new tracks
             iou_threshold: NMS IoU threshold
             max_occlusion_frames: Maximum frames to preserve lost tracks before pruning
             device: 'cpu' or 'cuda'
             track_classroom_objects: If True, also extracts cell phone (67) and book (73)
                 detections from the same YOLO forward pass.
+            imgsz: Optional fixed YOLO inference size override.
         """
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.max_occlusion_frames = max_occlusion_frames
         self.device = device
         self.track_classroom_objects = track_classroom_objects
+        self.imgsz = imgsz
 
         self.model_path = self._resolve_model_path(model_path)
         logger.info(f"Loading YOLO tracking model from: {self.model_path}")
@@ -148,13 +151,21 @@ class StudentTracker:
         height, width = frame.shape[:2]
 
         target_classes = [0, 67, 73] if self.track_classroom_objects else [0]
-        infer_imgsz = 1280 if max(width, height) >= 960 else 640
+        if self.imgsz is not None:
+            infer_imgsz = int(self.imgsz)
+        else:
+            # Use 960 for HD classroom feeds (>=720p) to preserve back-row resolution, and 640 for smaller webcam frames
+            infer_imgsz = 960 if max(width, height) >= 1280 else 640
+
+        # Feed ByteTrack low-threshold detections down to 0.08 so second-stage association
+        # recovers partially occluded or head-turned students instead of dropping tracks.
+        track_conf = min(float(self.conf_threshold), 0.08)
 
         # Run ByteTrack tracking (single YOLO pass for person + optional classroom objects)
         results = self.model.track(
             source=frame,
             imgsz=infer_imgsz,
-            conf=self.conf_threshold,
+            conf=track_conf,
             iou=self.iou_threshold,
             classes=target_classes,
             tracker=self.tracker_cfg,
@@ -177,6 +188,8 @@ class StudentTracker:
                 x2, y2 = min(width - 1, xyxy[2]), min(height - 1, xyxy[3])
 
                 if cls_id != 0:
+                    if conf < max(0.25, float(self.conf_threshold)):
+                        continue
                     cls_name = self.model.names.get(cls_id, f"class_{cls_id}")
                     detected_objects.append({
                         "box": [x1, y1, x2, y2],
@@ -198,6 +211,11 @@ class StudentTracker:
 
                 if track_id in self.tracks:
                     student = self.tracks[track_id]
+                    prev_box = student.box
+                    # Deadband smoothing suppresses 1-2px detector jitter while tracking motion immediately
+                    if all(abs(new_c - old_c) <= 2 for new_c, old_c in zip((x1, y1, x2, y2), prev_box)):
+                        x1, y1, x2, y2 = prev_box
+                        center = student.center
                     student.box = [x1, y1, x2, y2]
                     student.center = center
                     student.confidence = round(conf, 3)

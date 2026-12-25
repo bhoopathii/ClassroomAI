@@ -282,7 +282,7 @@ export const OverviewPage: React.FC = () => {
                         </div>
                         <div className="h-1 bg-[#F7F7F8] rounded-full overflow-hidden">
                           <div
-                            className="h-full rounded-full"
+                            className="h-full rounded-full transition-[width] duration-300 ease-apple"
                             style={{
                               width: `${Math.min(100, item.percentage)}%`,
                               backgroundColor: meta.barColor,

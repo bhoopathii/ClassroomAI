@@ -33,7 +33,47 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
   } = useClassroomSession();
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const [notifMounted, setNotifMounted] = useState(false);
+  const [notifVisible, setNotifVisible] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileMounted, setProfileMounted] = useState(false);
+  const [profileVisible, setProfileVisible] = useState(false);
+
+  useEffect(() => {
+    if (notifOpen) {
+      setNotifMounted(true);
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setNotifVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setNotifVisible(false);
+    const timer = window.setTimeout(() => setNotifMounted(false), 170);
+    return () => window.clearTimeout(timer);
+  }, [notifOpen]);
+
+  useEffect(() => {
+    if (profileOpen) {
+      setProfileMounted(true);
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setProfileVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setProfileVisible(false);
+    const timer = window.setTimeout(() => setProfileMounted(false), 170);
+    return () => window.clearTimeout(timer);
+  }, [profileOpen]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authEmail, setAuthEmail] = useState('');
@@ -152,12 +192,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
-            className="md:hidden p-1.5 -ml-1 rounded-lg text-[#111111] hover:bg-[#F7F7F8] transition-colors"
+            className="md:hidden p-1.5 -ml-1 rounded-lg text-[#111111] hover:bg-[#F7F7F8] ui-interactive"
           >
             <Menu className="w-5 h-5" strokeWidth={1.5} />
           </button>
 
-          <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-[#111111] truncate">
+          <h1
+            key={activePage}
+            className="text-[18px] font-semibold tracking-[-0.02em] text-[#111111] truncate animate-fade-in"
+          >
             {currentNav.label}
           </h1>
         </div>
@@ -217,8 +260,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                 setProfileOpen(false);
               }}
               aria-label="Notifications"
+              aria-expanded={notifOpen}
               className={cn(
-                'relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors',
+                'relative w-8 h-8 rounded-lg flex items-center justify-center ui-interactive',
                 notifOpen
                   ? 'bg-[#F7F7F8] text-[#111111]'
                   : 'text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8]'
@@ -230,8 +274,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
               )}
             </button>
 
-            {notifOpen && (
-              <div className="absolute right-0 mt-2 w-72 bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden z-40">
+            {notifMounted && (
+              <div
+                className={cn(
+                  'absolute right-0 mt-2 w-72 bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden z-40 origin-top-right transition-[opacity,transform] ease-apple will-change-[transform,opacity]',
+                  notifVisible
+                    ? 'opacity-100 translate-y-0 scale-100 duration-200'
+                    : 'opacity-0 -translate-y-1.5 scale-[0.98] duration-150 pointer-events-none'
+                )}
+              >
                 <div className="px-4 py-2.5 border-b border-[#E5E5E7] flex items-center justify-between">
                   <span className="text-[12px] font-semibold text-[#111111]">Notifications</span>
                   <span className="text-[11px] text-[#6E6E73] tabular-nums">
@@ -252,7 +303,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                           setActivePage(n.targetPage);
                           setNotifOpen(false);
                         }}
-                        className="w-full text-left px-4 py-2.5 hover:bg-[#F7F7F8] transition-colors flex items-center gap-2.5 text-[12px] text-[#111111]"
+                        className="w-full text-left px-4 py-2.5 hover:bg-[#F7F7F8] transition-[background-color,transform] duration-150 ease-apple active:scale-[0.99] flex items-center gap-2.5 text-[12px] text-[#111111]"
                       >
                         <span
                           className={cn(
@@ -277,9 +328,10 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                 setProfileOpen((prev) => !prev);
                 setNotifOpen(false);
               }}
+              aria-expanded={profileOpen}
               className={cn(
-                'h-8 px-2.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] flex items-center gap-2 transition-colors',
-                profileOpen && 'border-[#111111]'
+                'h-8 px-2.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] hover:border-[#C7C7CC] flex items-center gap-2 ui-interactive',
+                profileOpen && 'border-[#111111] bg-[#F7F7F8]'
               )}
             >
               <User className="w-3.5 h-3.5 text-[#111111] shrink-0" strokeWidth={1.5} />
@@ -288,8 +340,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
               </span>
             </button>
 
-            {profileOpen && (
-              <div className="absolute right-0 mt-2 w-64 bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden z-40">
+            {profileMounted && (
+              <div
+                className={cn(
+                  'absolute right-0 mt-2 w-64 bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden z-40 origin-top-right transition-[opacity,transform] ease-apple will-change-[transform,opacity]',
+                  profileVisible
+                    ? 'opacity-100 translate-y-0 scale-100 duration-200'
+                    : 'opacity-0 -translate-y-1.5 scale-[0.98] duration-150 pointer-events-none'
+                )}
+              >
                 <div className="px-4 py-3 border-b border-[#E5E5E7]">
                   <div className="text-[13px] font-semibold text-[#111111] truncate">
                     {authUser ? authUser.full_name : teacherName || 'Teacher'}
@@ -359,7 +418,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
       >
         <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-[13px]">
           {authError && (
-            <div className="px-3 py-2 rounded-lg bg-[#F7F7F8] border border-[#E5E5E7] text-[12px] text-[#DC2626]">
+            <div className="px-3 py-2 rounded-lg bg-[#F7F7F8] border border-[#E5E5E7] text-[12px] text-[#DC2626] animate-slide-down">
               {authError}
             </div>
           )}
@@ -409,7 +468,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                 setAuthError(null);
                 setAuthMode((m) => (m === 'login' ? 'register' : 'login'));
               }}
-              className="text-[12px] text-[#6E6E73] hover:text-[#111111] underline"
+              className="text-[12px] text-[#6E6E73] hover:text-[#111111] underline transition-colors duration-150 ease-apple active:scale-[0.98]"
             >
               {authMode === 'login' ? 'Register instead' : 'Sign in instead'}
             </button>

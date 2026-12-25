@@ -318,7 +318,7 @@ export const SeatingPage: React.FC = () => {
                                       setAssignStudentId(student?.id || '');
                                     }}
                                     className={cn(
-                                      'h-11 px-1.5 rounded-lg border text-left flex flex-col justify-center transition-all duration-150',
+                                      'h-11 px-1.5 rounded-lg border text-left flex flex-col justify-center ui-interactive-card',
                                       student
                                         ? 'bg-white border-[#E5E5E7] hover:border-[#111111]'
                                         : 'bg-white/60 border-dashed border-[#E5E5E7] text-[#6E6E73] hover:border-[#111111]',
@@ -371,7 +371,7 @@ export const SeatingPage: React.FC = () => {
                     type="button"
                     onClick={() => setSelectedSeat(null)}
                     aria-label="Clear seat"
-                    className="text-[#6E6E73] hover:text-[#111111] p-1 rounded-md"
+                    className="text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] p-1 rounded-md ui-interactive"
                   >
                     <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                   </button>

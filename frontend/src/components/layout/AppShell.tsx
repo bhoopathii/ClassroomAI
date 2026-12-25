@@ -53,7 +53,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
           {/* Clean single-line error/status bar */}
           {error && (
-            <div className="bg-[#F7F7F8] border border-[#E5E5E7] text-[#111111] rounded-xl px-4 py-2.5 text-[13px] flex items-center justify-between gap-3 no-print">
+            <div className="bg-[#F7F7F8] border border-[#E5E5E7] text-[#111111] rounded-xl px-4 py-2.5 text-[13px] flex items-center justify-between gap-3 no-print animate-slide-down">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626] shrink-0" />
                 <span className="truncate">{error}</span>
@@ -62,7 +62,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 type="button"
                 onClick={clearError}
                 aria-label="Dismiss status"
-                className="p-1 rounded-md text-[#6E6E73] hover:text-[#111111] shrink-0"
+                className="p-1 rounded-md text-[#6E6E73] hover:text-[#111111] hover:bg-[#E5E5E7]/60 shrink-0 ui-interactive"
               >
                 <X className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>

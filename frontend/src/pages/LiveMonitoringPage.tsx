@@ -4,7 +4,6 @@ import {
   CameraOff,
   Check,
   ChevronDown,
-  ChevronUp,
   Loader2,
   Pause,
   Play,
@@ -43,6 +42,16 @@ export const LiveMonitoringPage: React.FC = () => {
     liveCamError,
     videoStatusMsg,
     clearVideoStatusMsg,
+    uploadedVideoUrl,
+    uploadedVideoName,
+    annotatedFrameUrl,
+    videoTimeline,
+    replayIndex,
+    setReplayIndex,
+    replayPlaying,
+    setReplayPlaying,
+    videoProgress,
+    clearAnnotatedPreview,
     startLiveCamera,
     pauseLiveCamera,
     resumeLiveCamera,
@@ -63,6 +72,7 @@ export const LiveMonitoringPage: React.FC = () => {
     h: 9,
   });
   const [trackStudentDrafts, setTrackStudentDrafts] = useState<Record<number, string>>({});
+  const [showOriginalClip, setShowOriginalClip] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -71,6 +81,12 @@ export const LiveMonitoringPage: React.FC = () => {
   const stoppingLecture = isActionPending('stopLecture');
   const processingVideo = isActionPending('processVideo');
   const uploadingVideo = isActionPending('uploadVideo');
+
+  useEffect(() => {
+    if (videoProgress) {
+      setShowOriginalClip(false);
+    }
+  }, [videoProgress]);
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -119,8 +135,17 @@ export const LiveMonitoringPage: React.FC = () => {
     if (canvas.height !== vidH) canvas.height = vidH;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    const srcW = latestFrame.frame_width || vidW;
+    const srcH = latestFrame.frame_height || vidH;
+    const scaleX = srcW > 0 ? vidW / srcW : 1;
+    const scaleY = srcH > 0 ? vidH / srcH : 1;
+
     for (const obs of latestFrame.observations) {
-      const [x1, y1, x2, y2] = obs.box;
+      const [rx1, ry1, rx2, ry2] = obs.box;
+      const x1 = Math.round(rx1 * scaleX);
+      const y1 = Math.round(ry1 * scaleY);
+      const x2 = Math.round(rx2 * scaleX);
+      const y2 = Math.round(ry2 * scaleY);
       const strokeColor = obs.is_verified ? '#16A34A' : '#FFFFFF';
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = 2;
@@ -194,6 +219,11 @@ export const LiveMonitoringPage: React.FC = () => {
                     : 'Offline'}
             </Badge>
 
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F7F7F8] border border-[#E5E5E7] text-[12px] font-medium text-[#111111]">
+              <Camera className="w-3.5 h-3.5 text-[#6E6E73]" strokeWidth={1.5} />
+              Built-in Laptop Camera
+            </span>
+
             <div className="w-56">
               <Select
                 aria-label="Session"
@@ -241,8 +271,9 @@ export const LiveMonitoringPage: React.FC = () => {
                   <Button
                     variant="primary"
                     size="sm"
+                    disabled={processingVideo || uploadingVideo}
                     icon={<Camera className="w-3.5 h-3.5" strokeWidth={1.5} />}
-                    onClick={startLiveCamera}
+                    onClick={() => void startLiveCamera()}
                   >
                     Open Live Camera
                   </Button>
@@ -308,95 +339,102 @@ export const LiveMonitoringPage: React.FC = () => {
               onClick={() => setSourceDrawerOpen((prev) => !prev)}
             >
               <span>Video Source</span>
-              {sourceDrawerOpen ? (
-                <ChevronUp className="w-3.5 h-3.5 ml-0.5" strokeWidth={1.5} />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5 ml-0.5" strokeWidth={1.5} />
-              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 ml-0.5 transition-transform duration-200 ease-apple ${
+                  sourceDrawerOpen && isSessionActive ? 'rotate-180' : ''
+                }`}
+                strokeWidth={1.5}
+              />
             </Button>
           </div>
         </div>
 
         {/* Collapsible Video Source & Upload Panel */}
-        {sourceDrawerOpen && isSessionActive && (
-          <div className="mt-4 pt-4 border-t border-[#E5E5E7] grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-            <div className="lg:col-span-5">
-              <label className="block text-[12px] font-medium text-[#6E6E73] mb-1">
-                Video Path / Camera Index
-              </label>
-              <input
-                type="text"
-                value={videoSourcePath}
-                onChange={(e) => setVideoSourcePath(e.target.value)}
-                placeholder={selectedClassroom?.camera_source || '0'}
-                className="w-full h-8 px-3 text-[13px] bg-white text-[#111111] border border-[#E5E5E7] rounded-lg focus:outline-none focus:border-[#111111]"
-              />
-            </div>
-
-            <div className="lg:col-span-2">
-              <label className="block text-[12px] font-medium text-[#6E6E73] mb-1">
-                Frames
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={videoMaxFrames}
-                onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
-                className="w-full h-8 px-3 text-[13px] tabular-nums bg-white text-[#111111] border border-[#E5E5E7] rounded-lg focus:outline-none focus:border-[#111111]"
-              />
-            </div>
-
-            <div className="lg:col-span-5 flex flex-wrap items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={actionLoading && !processingVideo}
-                loading={processingVideo}
-                icon={<Video className="w-3.5 h-3.5" strokeWidth={1.5} />}
-                onClick={() => processVideoSource(videoSourcePath, videoMaxFrames)}
-              >
-                Process Source
-              </Button>
-
-              <label
-                className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[13px] font-medium text-[#111111] transition-all duration-150 ${
-                  uploadingVideo || actionLoading
-                    ? 'opacity-50 pointer-events-none'
-                    : 'cursor-pointer'
-                }`}
-              >
-                {uploadingVideo ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
-                ) : (
-                  <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
-                )}
-                <span>{uploadingVideo ? 'Uploading' : 'Upload Video'}</span>
+        <div
+          className="ui-collapse"
+          data-open={sourceDrawerOpen && isSessionActive ? 'true' : 'false'}
+          aria-hidden={!(sourceDrawerOpen && isSessionActive)}
+        >
+          <div className="ui-collapse-inner">
+            <div className="mt-4 pt-4 border-t border-[#E5E5E7] grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className="lg:col-span-5">
+                <label className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                  Video File Path
+                </label>
                 <input
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
-                  disabled={actionLoading}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) uploadVideoFile(file, videoMaxFrames);
-                  }}
+                  type="text"
+                  value={videoSourcePath}
+                  onChange={(e) => setVideoSourcePath(e.target.value)}
+                  placeholder={`Local video path or ${selectedClassroom?.camera_source || '0'}`}
+                  className="w-full h-8 px-3 text-[13px] bg-white text-[#111111] border border-[#E5E5E7] rounded-lg focus:outline-none focus:border-[#111111]"
                 />
-              </label>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                  Frames
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={videoMaxFrames}
+                  onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
+                  className="w-full h-8 px-3 text-[13px] tabular-nums bg-white text-[#111111] border border-[#E5E5E7] rounded-lg focus:outline-none focus:border-[#111111]"
+                />
+              </div>
+
+              <div className="lg:col-span-5 flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={actionLoading && !processingVideo}
+                  loading={processingVideo}
+                  icon={<Video className="w-3.5 h-3.5" strokeWidth={1.5} />}
+                  onClick={() => processVideoSource(videoSourcePath, videoMaxFrames)}
+                >
+                  Process Source
+                </Button>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[13px] font-medium text-[#111111] ui-interactive ${
+                    uploadingVideo || actionLoading
+                      ? 'opacity-50 pointer-events-none'
+                      : 'cursor-pointer'
+                  }`}
+                >
+                  {uploadingVideo ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  )}
+                  <span>{uploadingVideo ? 'Uploading' : 'Upload Video'}</span>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    disabled={actionLoading}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) uploadVideoFile(file, videoMaxFrames);
+                    }}
+                  />
+                </label>
+              </div>
             </div>
           </div>
-        )}
+        </div>
 
         {(videoStatusMsg || liveCamError) && (
-          <div className="mt-3 pt-3 border-t border-[#E5E5E7] flex items-center justify-between gap-2 text-[12px]">
+          <div className="mt-3 pt-3 border-t border-[#E5E5E7] flex items-center justify-between gap-2 text-[12px] animate-slide-down">
             <span className={liveCamError ? 'text-[#DC2626]' : 'text-[#111111] font-medium'}>
               {liveCamError || videoStatusMsg}
             </span>
-            {videoStatusMsg && (
+            {videoStatusMsg && !liveCamError && (
               <button
                 type="button"
                 onClick={clearVideoStatusMsg}
-                className="text-[#6E6E73] hover:text-[#111111] text-[11px]"
+                className="text-[#6E6E73] hover:text-[#111111] text-[11px] transition-[color,transform] duration-150 ease-apple active:scale-[0.96]"
               >
                 Dismiss
               </button>
@@ -410,11 +448,39 @@ export const LiveMonitoringPage: React.FC = () => {
         <div className="xl:col-span-8">
           <Card className="overflow-hidden">
             <div className="px-4 py-3 border-b border-[#E5E5E7] flex items-center justify-between gap-2 bg-[#F7F7F8]">
-              <span className="text-[13px] font-medium text-[#111111]">
+              <span className="text-[13px] font-medium text-[#111111] truncate">
                 Camera Preview
-                {latestFrame ? ` • #${latestFrame.frame_idx}` : ''}
+                {latestFrame
+                  ? ` • #${latestFrame.frame_idx}`
+                  : uploadedVideoName
+                    ? ` • ${uploadedVideoName}`
+                    : ' • Built-in Laptop Camera'}
+                {videoProgress
+                  ? ` • Analyzing ${videoProgress.processed}${videoProgress.total ? `/${videoProgress.total}` : ''}`
+                  : ''}
               </span>
               <div className="flex items-center gap-3 text-[11px] text-[#6E6E73]">
+                {!liveStream && uploadedVideoUrl && annotatedFrameUrl && !videoProgress && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginalClip((prev) => !prev)}
+                    className="text-[#111111] hover:underline font-medium transition-[color,transform,opacity] duration-150 ease-apple active:scale-[0.96]"
+                  >
+                    {showOriginalClip ? 'Analyzed Replay' : 'Original Clip'}
+                  </button>
+                )}
+                {!liveStream && (uploadedVideoUrl || annotatedFrameUrl) && !processingVideo && !uploadingVideo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOriginalClip(false);
+                      clearAnnotatedPreview();
+                    }}
+                    className="text-[#111111] hover:underline font-medium transition-[color,transform,opacity] duration-150 ease-apple active:scale-[0.96]"
+                  >
+                    Close Clip
+                  </button>
+                )}
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
                   Verified
@@ -442,24 +508,85 @@ export const LiveMonitoringPage: React.FC = () => {
                     className="absolute inset-0 w-full h-full pointer-events-none"
                   />
                   {liveCamStatus === 'paused' && (
-                    <div className="absolute inset-0 bg-[#111111]/60 flex items-center justify-center">
-                      <span className="px-3.5 py-1.5 rounded-lg bg-white text-[#111111] text-[12px] font-medium">
+                    <div className="absolute inset-0 bg-[#111111]/60 flex items-center justify-center animate-fade-in">
+                      <span className="px-3.5 py-1.5 rounded-lg bg-white text-[#111111] text-[12px] font-medium animate-modal-in">
                         Paused
                       </span>
                     </div>
                   )}
                 </div>
+              ) : showOriginalClip && uploadedVideoUrl ? (
+                <video
+                  key={uploadedVideoUrl}
+                  controls
+                  playsInline
+                  src={uploadedVideoUrl}
+                  className="w-full h-full block object-contain bg-[#111111]"
+                />
+              ) : annotatedFrameUrl ? (
+                <div className="relative w-full h-full flex items-center justify-center bg-[#111111]">
+                  <img
+                    src={annotatedFrameUrl}
+                    alt="Analyzed classroom video frame"
+                    className="w-full h-full object-contain block select-none"
+                  />
+                  {videoTimeline.length > 1 && !videoProgress && (
+                    <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-[#111111]/80 backdrop-blur-sm flex items-center gap-3 text-white text-[11px] animate-fade-in">
+                      <button
+                        type="button"
+                        onClick={() => setReplayPlaying(!replayPlaying)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white text-[#111111] font-medium hover:bg-white/90 shrink-0 ui-interactive"
+                      >
+                        {replayPlaying ? (
+                          <>
+                            <Pause className="w-3 h-3" strokeWidth={2} />
+                            Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3 h-3" strokeWidth={2} />
+                            Play
+                          </>
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        aria-label="Replay analyzed frames"
+                        min={0}
+                        max={videoTimeline.length - 1}
+                        value={Math.min(replayIndex, videoTimeline.length - 1)}
+                        onChange={(e) => {
+                          setReplayPlaying(false);
+                          setReplayIndex(Number(e.target.value));
+                        }}
+                        className="flex-1 accent-white cursor-pointer"
+                      />
+                      <span className="font-mono tabular-nums shrink-0">
+                        {replayIndex + 1} / {videoTimeline.length}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : uploadedVideoUrl ? (
+                <video
+                  key={uploadedVideoUrl}
+                  controls
+                  playsInline
+                  src={uploadedVideoUrl}
+                  className="w-full h-full block object-contain bg-[#111111]"
+                />
               ) : (
                 <div className="px-6 py-10 text-center space-y-3">
                   <Camera className="w-6 h-6 text-white/60 mx-auto" strokeWidth={1.5} />
                   <div className="text-[13px] font-medium text-white/90">
-                    {isSessionActive ? 'Camera standby' : 'No active session'}
+                    {isSessionActive ? 'Built-in Laptop Camera standby' : 'No active session'}
                   </div>
                   {isSessionActive && (
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={startLiveCamera}
+                      disabled={processingVideo || uploadingVideo}
+                      onClick={() => void startLiveCamera()}
                       icon={<Camera className="w-3.5 h-3.5" strokeWidth={1.5} />}
                     >
                       Open Live Camera

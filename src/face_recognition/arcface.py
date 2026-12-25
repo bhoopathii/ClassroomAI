@@ -6,8 +6,9 @@ Optimized for CPU inference with ONNX Runtime and PyTorch fallback.
 
 import os
 import logging
+import threading
 from pathlib import Path
-from typing import Optional, Union
+from typing import List, Optional, Union
 
 import cv2
 import numpy as np
@@ -22,6 +23,25 @@ except ImportError:
     ONNX_AVAILABLE = False
 
 logger = logging.getLogger("ClassroomAI.ArcFace")
+
+_ARC_SESSION_LOCK = threading.Lock()
+_ARC_SESSION_CACHE: dict = {}
+
+
+def _get_cached_ort_session(onnx_path: Path):
+    """Load or reuse an ONNX Runtime CPU session so weights are never loaded twice."""
+    key = str(onnx_path.resolve())
+    with _ARC_SESSION_LOCK:
+        if key not in _ARC_SESSION_CACHE:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 4
+            opts.log_severity_level = 3
+            _ARC_SESSION_CACHE[key] = ort.InferenceSession(
+                key,
+                opts,
+                providers=["CPUExecutionProvider"],
+            )
+        return _ARC_SESSION_CACHE[key]
 
 
 class ConvBlock(nn.Module):
@@ -133,16 +153,10 @@ class ArcFaceEmbedder:
         if model_path and os.path.exists(model_path) and str(model_path).endswith(".onnx"):
             self.onnx_path = Path(model_path)
 
-        # Attempt to load ONNX model
+        # Attempt to load ONNX model (reuse process-wide cached session across sessions/requests)
         if ONNX_AVAILABLE and self.onnx_path.exists():
             try:
-                opts = ort.SessionOptions()
-                opts.intra_op_num_threads = 4
-                self.ort_session = ort.InferenceSession(
-                    str(self.onnx_path),
-                    opts,
-                    providers=["CPUExecutionProvider"]
-                )
+                self.ort_session = _get_cached_ort_session(self.onnx_path)
                 self.is_pretrained_loaded = self.onnx_path.name == "w600k_mbf.onnx"
                 logger.info(f"Loaded ArcFace ONNX model: {self.onnx_path} (pretrained={self.is_pretrained_loaded})")
             except Exception as e:
@@ -229,3 +243,29 @@ class ArcFaceEmbedder:
         if norm > 1e-6:
             emb = emb / norm
         return emb.astype(np.float32)
+
+    def extract_embeddings_batch(self, face_rgb_112_list: List[np.ndarray]) -> np.ndarray:
+        """
+        Extract normalized 512-D embeddings for a batch of 112x112 RGB crops in one call.
+        Returns an (N, 512) float32 array.
+        """
+        if not face_rgb_112_list:
+            return np.zeros((0, 512), dtype=np.float32)
+        if len(face_rgb_112_list) == 1:
+            return np.expand_dims(self.extract_embedding(face_rgb_112_list[0]), axis=0)
+
+        batch = np.stack([
+            np.transpose((f.astype(np.float32) - 127.5) / 128.0, (2, 0, 1))
+            for f in face_rgb_112_list
+        ], axis=0)
+
+        if self.ort_session is not None:
+            input_name = self.ort_session.get_inputs()[0].name
+            embs = self.ort_session.run(None, {input_name: batch})[0]
+        else:
+            with torch.no_grad():
+                embs = self.pytorch_model(torch.from_numpy(batch)).cpu().numpy()
+
+        norms = np.linalg.norm(embs, axis=1, keepdims=True)
+        norms = np.where(norms > 1e-6, norms, 1.0)
+        return (embs / norms).astype(np.float32)

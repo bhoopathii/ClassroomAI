@@ -19,6 +19,12 @@ router = APIRouter(prefix="/attendance", tags=["Attendance"])
 VALID_OVERRIDE_STATUSES = {"PRESENT", "BELOW_REQUIRED_ATTENDANCE"}
 
 
+def _safe_csv_cell(val: object) -> object:
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{val}"
+    return val
+
+
 @router.get("/session/{session_id}", response_model=List[AttendanceResponse])
 def get_session_attendance(session_id: str, db: Session = Depends(get_db)):
     session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
@@ -26,11 +32,35 @@ def get_session_attendance(session_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Session not found.")
 
     records = db.query(AttendanceRecord).filter(AttendanceRecord.session_id == session_id).all()
+    ctx = session_manager.get_context(session_id) if session.status == "ACTIVE" else None
+    live_by_student = {}
+    if ctx:
+        with ctx.lock:
+            engine = ctx.pipeline.attendance_engine
+            for s_id in list(engine.trackers.keys()):
+                live_by_student[s_id] = engine.calculate_attendance(s_id, finalize=False)
+
     results = []
     seen_students = set()
     for r in records:
         seen_students.add(r.student_id)
         student = db.query(Student).filter(Student.id == r.student_id).first()
+        live_rec = live_by_student.get(r.student_id)
+        verified_min = (
+            max(float(r.verified_presence_minutes or 0.0), float(live_rec.verified_presence_minutes))
+            if live_rec is not None
+            else r.verified_presence_minutes
+        )
+        uncertain_min = (
+            max(float(r.uncertain_minutes or 0.0), float(live_rec.uncertain_minutes))
+            if live_rec is not None
+            else (r.uncertain_minutes or 0.0)
+        )
+        presence_pct = (
+            max(float(r.presence_percentage or 0.0), float(live_rec.presence_percentage))
+            if live_rec is not None
+            else r.presence_percentage
+        )
         results.append(
             AttendanceResponse(
                 id=r.id,
@@ -39,47 +69,42 @@ def get_session_attendance(session_id: str, db: Session = Depends(get_db)):
                 roll_number=student.roll_number if student else "N/A",
                 student_name=student.full_name if student else "Unknown",
                 total_lecture_minutes=r.total_lecture_minutes,
-                verified_presence_minutes=r.verified_presence_minutes,
-                uncertain_minutes=r.uncertain_minutes or 0.0,
-                presence_percentage=r.presence_percentage,
+                verified_presence_minutes=verified_min,
+                uncertain_minutes=uncertain_min,
+                presence_percentage=presence_pct,
                 status=r.status,
-                arrival_time=r.arrival_time,
-                departure_time=r.departure_time,
+                arrival_time=(live_rec.arrival_time if live_rec and live_rec.arrival_time else r.arrival_time),
+                departure_time=(live_rec.departure_time if live_rec and live_rec.departure_time else r.departure_time),
                 manual_review_required=r.manual_review_required,
                 manual_override=r.manual_override,
                 audit_notes=r.audit_notes
             )
         )
 
-    # While session is ACTIVE, include live in-memory attendance calculations
-    if session.status == "ACTIVE":
-        ctx = session_manager.get_context(session_id)
-        if ctx:
-            with ctx.lock:
-                engine = ctx.pipeline.attendance_engine
-                for s_id in list(engine.trackers.keys()):
-                    if s_id in seen_students:
-                        continue
-                    live_rec = engine.calculate_attendance(s_id, finalize=False)
-                    results.append(
-                        AttendanceResponse(
-                            id=f"live-{s_id}",
-                            session_id=session_id,
-                            student_id=s_id,
-                            roll_number=live_rec.roll_number,
-                            student_name=live_rec.student_name,
-                            total_lecture_minutes=live_rec.total_lecture_minutes,
-                            verified_presence_minutes=live_rec.verified_presence_minutes,
-                            uncertain_minutes=live_rec.uncertain_minutes,
-                            presence_percentage=live_rec.presence_percentage,
-                            status=live_rec.status.value,
-                            arrival_time=live_rec.arrival_time,
-                            departure_time=live_rec.departure_time,
-                            manual_review_required=live_rec.manual_review_required,
-                            manual_override=live_rec.manual_override,
-                            audit_notes=live_rec.audit_notes,
-                        )
-                    )
+    # While session is ACTIVE, include remaining live in-memory attendance calculations
+    if session.status == "ACTIVE" and live_by_student:
+        for s_id, live_rec in live_by_student.items():
+            if s_id in seen_students:
+                continue
+            results.append(
+                AttendanceResponse(
+                    id=f"live-{s_id}",
+                    session_id=session_id,
+                    student_id=s_id,
+                    roll_number=live_rec.roll_number,
+                    student_name=live_rec.student_name,
+                    total_lecture_minutes=live_rec.total_lecture_minutes,
+                    verified_presence_minutes=live_rec.verified_presence_minutes,
+                    uncertain_minutes=live_rec.uncertain_minutes,
+                    presence_percentage=live_rec.presence_percentage,
+                    status=live_rec.status.value,
+                    arrival_time=live_rec.arrival_time,
+                    departure_time=live_rec.departure_time,
+                    manual_review_required=live_rec.manual_review_required,
+                    manual_override=live_rec.manual_override,
+                    audit_notes=live_rec.audit_notes,
+                )
+            )
     return results
 
 
@@ -273,8 +298,8 @@ def export_csv(session_id: str, db: Session = Depends(get_db)):
         seen_students.add(r.student_id)
         student = db.query(Student).filter(Student.id == r.student_id).first()
         writer.writerow([
-            student.roll_number if student else "N/A",
-            student.full_name if student else "Unknown",
+            _safe_csv_cell(student.roll_number if student else "N/A"),
+            _safe_csv_cell(student.full_name if student else "Unknown"),
             r.total_lecture_minutes,
             r.verified_presence_minutes,
             r.presence_percentage,
@@ -282,7 +307,7 @@ def export_csv(session_id: str, db: Session = Depends(get_db)):
             r.arrival_time or "N/A",
             r.departure_time or "N/A",
             "YES" if r.manual_override else "NO",
-            r.audit_notes or ""
+            _safe_csv_cell(r.audit_notes or "")
         ])
 
     if session.status == "ACTIVE":
@@ -295,8 +320,8 @@ def export_csv(session_id: str, db: Session = Depends(get_db)):
                         continue
                     live_rec = engine.calculate_attendance(s_id, finalize=False)
                     writer.writerow([
-                        live_rec.roll_number,
-                        live_rec.student_name,
+                        _safe_csv_cell(live_rec.roll_number),
+                        _safe_csv_cell(live_rec.student_name),
                         live_rec.total_lecture_minutes,
                         live_rec.verified_presence_minutes,
                         live_rec.presence_percentage,
@@ -304,7 +329,7 @@ def export_csv(session_id: str, db: Session = Depends(get_db)):
                         live_rec.arrival_time or "N/A",
                         live_rec.departure_time or "N/A",
                         "YES" if live_rec.manual_override else "NO",
-                        live_rec.audit_notes or ""
+                        _safe_csv_cell(live_rec.audit_notes or "")
                     ])
 
     csv_data = output.getvalue()

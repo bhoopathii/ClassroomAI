@@ -163,8 +163,28 @@ export interface ProcessFrameResponse {
   frame_idx: number;
   timestamp: number;
   latency_ms: number;
+  frame_width?: number;
+  frame_height?: number;
   active_students: number;
   observations: FrameObservation[];
+}
+
+export interface LatestFrameState {
+  session_id: string;
+  is_processing_video: boolean;
+  frames_processed: number;
+  total_frames: number | null;
+  video_fps: number;
+  has_image: boolean;
+  available_frames: number[];
+  latest_frame: ProcessFrameResponse | null;
+  video_error: string | null;
+}
+
+export interface VideoFramesTimeline {
+  session_id: string;
+  video_fps: number;
+  frames: ProcessFrameResponse[];
 }
 
 export interface AuthTokenResponse {
@@ -207,6 +227,11 @@ export function getRecordedVideoUrl(videoUrl: string, download = false): string 
   return download ? `${base}?download=true` : base;
 }
 
+export function getAnnotatedFrameUrl(sessionId: string, frameIdx?: number): string {
+  const base = `${API_BASE}/api/classrooms/sessions/${encodeURIComponent(sessionId)}/latest-frame.jpg`;
+  return frameIdx !== undefined ? `${base}?frame_idx=${frameIdx}` : base;
+}
+
 async function parseErrorDetail(res: Response, fallback: string): Promise<string> {
   try {
     const raw = await res.text();
@@ -221,7 +246,7 @@ async function parseErrorDetail(res: Response, fallback: string): Promise<string
   }
 
   if (res.status >= 500) {
-    return 'Backend unavailable — ensure FastAPI is running on port 8000.';
+    return 'Backend error or unavailable — ensure the FastAPI server is running.';
   }
   return `${fallback} (${res.status})`;
 }
@@ -234,7 +259,7 @@ async function safeFetch(url: string, options?: RequestInit): Promise<Response> 
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
-    throw new Error('Backend unavailable — ensure FastAPI is running on port 8000.');
+    throw new Error('Backend unavailable — ensure FastAPI is running on the configured port (8001 locally).');
   }
 }
 
@@ -356,7 +381,7 @@ export const api = {
     const params = new URLSearchParams();
     if (source) params.set('source', source);
     params.set('max_frames', String(maxFrames));
-    return request<{ session_id: string; frames_processed: number }>(
+    return request<{ session_id: string; frames_processed: number; latest_frame?: ProcessFrameResponse | null }>(
       `/api/classrooms/sessions/${sessionId}/process-video?${params.toString()}`,
       { method: 'POST' }
     );
@@ -372,8 +397,12 @@ export const api = {
     if (!res.ok) {
       throw new Error(await parseErrorDetail(res, 'Video upload failed'));
     }
-    return res.json() as Promise<{ session_id: string; frames_processed: number }>;
+    return res.json() as Promise<{ session_id: string; frames_processed: number; latest_frame?: ProcessFrameResponse | null }>;
   },
+  getLatestFrameState: (sessionId: string, signal?: AbortSignal) =>
+    request<LatestFrameState>(`/api/classrooms/sessions/${encodeURIComponent(sessionId)}/latest-frame`, { signal }),
+  getVideoFramesTimeline: (sessionId: string, signal?: AbortSignal) =>
+    request<VideoFramesTimeline>(`/api/classrooms/sessions/${encodeURIComponent(sessionId)}/video-frames`, { signal }),
   processSessionFrame: async (sessionId: string, frameBlob: Blob, timestamp?: number, signal?: AbortSignal) => {
     const formData = new FormData();
     formData.append('file', frameBlob, 'frame.jpg');

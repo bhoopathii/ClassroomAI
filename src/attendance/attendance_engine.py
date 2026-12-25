@@ -145,14 +145,7 @@ class AttendanceEngine:
 
         verified_min = round(tracker.verified_minutes, 2)
         uncertain_min = round(tracker.uncertain_minutes, 2)
-        att_cnt = self.attentive_counts.get(student_id, 0)
-        tot_obs = self.total_observation_counts.get(student_id, 0)
-
-        if tot_obs > 0:
-            # (Attentive score / total no of observations) * 100 irrespective of class minutes
-            presence_pct = round((att_cnt / tot_obs) * 100.0, 1)
-        else:
-            presence_pct = round((verified_min / self.total_lecture_minutes) * 100.0, 1)
+        presence_pct = min(100.0, round((verified_min / self.total_lecture_minutes) * 100.0, 1))
 
         # Preserve manual override status & audit notes if teacher already overrode this student
         if existing_finalized is not None and existing_finalized.manual_override:
@@ -160,7 +153,7 @@ class AttendanceEngine:
             review_required = False
             manual_override = True
             notes = existing_finalized.audit_notes
-        elif tot_obs == 0 and uncertain_min > (self.total_lecture_minutes * 0.25):
+        elif uncertain_min > (self.total_lecture_minutes * 0.25):
             # If camera observations were uncertain for > 25% of the class
             status = AttendanceStatus.NEEDS_MANUAL_REVIEW
             review_required = True
@@ -170,20 +163,12 @@ class AttendanceEngine:
             status = AttendanceStatus.PRESENT
             review_required = False
             manual_override = False
-            notes = (
-                f"Attentive score {att_cnt}/{tot_obs} ({presence_pct}%) >= {ATTENDANCE_THRESHOLD_PERCENT}%."
-                if tot_obs > 0
-                else f"Verified presence {presence_pct}% meets >= {ATTENDANCE_THRESHOLD_PERCENT}% threshold."
-            )
+            notes = f"Verified presence {presence_pct}% meets >= {ATTENDANCE_THRESHOLD_PERCENT}% threshold."
         else:
             status = AttendanceStatus.BELOW_REQUIRED
             review_required = False
             manual_override = False
-            notes = (
-                f"Attentive score {att_cnt}/{tot_obs} ({presence_pct}%) < {ATTENDANCE_THRESHOLD_PERCENT}%."
-                if tot_obs > 0
-                else f"Verified presence {presence_pct}% is below required {ATTENDANCE_THRESHOLD_PERCENT}%."
-            )
+            notes = f"Verified presence {presence_pct}% is below required {ATTENDANCE_THRESHOLD_PERCENT}%."
 
         record = AttendanceRecord(
             session_id=self.session_id,

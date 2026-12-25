@@ -110,6 +110,29 @@ class TestAttendanceEngine(unittest.TestCase):
         self.assertEqual(len(self.engine.audit_log), 1)
         self.assertEqual(self.engine.audit_log[0].modified_by, "PROF_WILSON")
 
+    def test_physical_presence_decoupled_from_behaviour(self):
+        """
+        Verify behaviour samples never override physical 75% presence in either direction:
+        - 10s attentive in a 60m class stays BELOW_REQUIRED (<75% minutes)
+        - 48m verified presence stays PRESENT even with non-attentive behaviour samples
+        """
+        self.engine.register_student("STU-BRIEF", "CS-06", "Brief Attentive")
+        for sec in range(10):
+            self.engine.record_presence("STU-BRIEF", float(sec), is_verified_identity=True, confidence=0.9)
+            self.engine.record_behaviour_observation("STU-BRIEF", "facing_teaching_area", is_observable=True)
+        brief_rec = self.engine.calculate_attendance("STU-BRIEF")
+        self.assertLess(brief_rec.presence_percentage, 1.0)
+        self.assertEqual(brief_rec.status, AttendanceStatus.BELOW_REQUIRED)
+
+        self.engine.register_student("STU-DOWN", "CS-07", "Full Presence Looking Down")
+        for sec in range(2880):
+            self.engine.record_presence("STU-DOWN", float(sec), is_verified_identity=True, confidence=0.9)
+            if sec % 60 == 0:
+                self.engine.record_behaviour_observation("STU-DOWN", "head_down_posture", is_observable=True)
+        down_rec = self.engine.calculate_attendance("STU-DOWN")
+        self.assertEqual(down_rec.presence_percentage, 80.0)
+        self.assertEqual(down_rec.status, AttendanceStatus.PRESENT)
+
 
 if __name__ == "__main__":
     unittest.main()

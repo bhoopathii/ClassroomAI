@@ -1,8 +1,8 @@
 # Classroom-tuned ByteTrack configuration for wide-angle classroom CCTV & webcam
 tracker_type: bytetrack
-track_high_thresh: 0.15
-track_low_thresh: 0.05
-new_track_thresh: 0.15
-track_buffer: 30
-match_thresh: 0.80
+track_high_thresh: 0.16
+track_low_thresh: 0.06
+new_track_thresh: 0.16
+track_buffer: 45
+match_thresh: 0.85
 fuse_score: True

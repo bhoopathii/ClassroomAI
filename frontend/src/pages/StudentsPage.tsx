@@ -201,12 +201,12 @@ export const StudentsPage: React.FC = () => {
         </div>
 
         {feedbackMsg && (
-          <div className="mt-3 pt-3 border-t border-[#E5E5E7] flex items-center justify-between text-[12px] text-[#111111]">
+          <div className="mt-3 pt-3 border-t border-[#E5E5E7] flex items-center justify-between text-[12px] text-[#111111] animate-slide-down">
             <span>{feedbackMsg}</span>
             <button
               type="button"
               onClick={() => setFeedbackMsg(null)}
-              className="text-[#6E6E73] hover:text-[#111111] text-[11px]"
+              className="text-[#6E6E73] hover:text-[#111111] text-[11px] transition-[color,transform] duration-150 ease-apple active:scale-[0.96]"
             >
               Dismiss
             </button>
@@ -266,7 +266,7 @@ export const StudentsPage: React.FC = () => {
                     <tr
                       key={student.id}
                       onClick={() => setSelectedStudentId(student.id)}
-                      className="hover:bg-[#F7F7F8] transition-colors cursor-pointer"
+                      className="hover:bg-[#F7F7F8] active:bg-[#EFEFF1]/70 ui-row cursor-pointer"
                     >
                       <td className="py-3 px-5 font-mono text-[12px] text-[#111111] tabular-nums whitespace-nowrap">
                         {student.roll_number}
@@ -339,7 +339,7 @@ export const StudentsPage: React.FC = () => {
 
                           {student.consent_given && (
                             <label
-                              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[12px] font-medium text-[#111111] transition-colors ${
+                              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[12px] font-medium text-[#111111] ui-interactive ${
                                 uploadingFace ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
                               }`}
                             >
@@ -409,7 +409,7 @@ export const StudentsPage: React.FC = () => {
 
               <div className="flex flex-wrap items-center gap-2">
                 {drawerStudent.consent_given && (
-                  <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[12px] font-medium text-[#111111] cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E5E5E7] bg-white hover:bg-[#F7F7F8] text-[12px] font-medium text-[#111111] cursor-pointer ui-interactive">
                     <Upload className="w-3.5 h-3.5 text-[#6E6E73]" strokeWidth={1.5} />
                     <span>{drawerStudent.face_enrolled ? 'Replace Photo' : 'Upload Photo'}</span>
                     <input

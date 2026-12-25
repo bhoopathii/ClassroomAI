@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { cn } from './cn';
 
@@ -21,6 +21,27 @@ export const Modal: React.FC<ModalProps> = ({
   footer,
   maxWidthClass = 'max-w-md',
 }) => {
+  const [mounted, setMounted] = useState(open);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setVisible(false);
+    const timer = window.setTimeout(() => setMounted(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -30,11 +51,14 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#111111]/30 flex items-center justify-center p-4 no-print transition-opacity duration-150"
+      className={cn(
+        'fixed inset-0 z-50 bg-[#111111]/30 flex items-center justify-center p-4 no-print transition-opacity duration-200 ease-apple',
+        visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      )}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -43,7 +67,8 @@ export const Modal: React.FC<ModalProps> = ({
     >
       <div
         className={cn(
-          'w-full bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden transition-all duration-150 ease-out',
+          'w-full bg-white border border-[#E5E5E7] rounded-xl shadow-elevated overflow-hidden transition-[opacity,transform] duration-220 ease-apple will-change-[transform,opacity]',
+          visible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-2 scale-[0.97]',
           maxWidthClass
         )}
       >
@@ -60,7 +85,7 @@ export const Modal: React.FC<ModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] p-1 rounded-lg transition-colors"
+            className="text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] p-1 rounded-lg ui-interactive"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>

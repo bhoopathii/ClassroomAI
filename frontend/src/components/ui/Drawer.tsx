@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { cn } from './cn';
 
@@ -23,6 +23,27 @@ export const Drawer: React.FC<DrawerProps> = ({
   widthClass = 'max-w-lg',
   side = 'right',
 }) => {
+  const [mounted, setMounted] = useState(open);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setVisible(false);
+    const timer = window.setTimeout(() => setMounted(false), 260);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -32,13 +53,14 @@ export const Drawer: React.FC<DrawerProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   return (
     <div
       className={cn(
-        'fixed inset-0 z-50 bg-[#111111]/25 flex no-print transition-opacity duration-150',
-        side === 'right' ? 'justify-end' : 'justify-start'
+        'fixed inset-0 z-50 bg-[#111111]/25 flex no-print transition-opacity duration-240 ease-apple',
+        side === 'right' ? 'justify-end' : 'justify-start',
+        visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
       )}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -48,8 +70,13 @@ export const Drawer: React.FC<DrawerProps> = ({
     >
       <div
         className={cn(
-          'h-full w-full bg-white border-[#E5E5E7] shadow-elevated flex flex-col transition-transform duration-150 ease-out',
+          'h-full w-full bg-white border-[#E5E5E7] shadow-elevated flex flex-col transition-transform duration-250 ease-apple will-change-transform',
           side === 'right' ? 'border-l' : 'border-r',
+          visible
+            ? 'translate-x-0'
+            : side === 'right'
+              ? 'translate-x-full'
+              : '-translate-x-full',
           widthClass
         )}
       >
@@ -66,7 +93,7 @@ export const Drawer: React.FC<DrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close panel"
-            className="text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] p-1 rounded-lg transition-colors shrink-0"
+            className="text-[#6E6E73] hover:text-[#111111] hover:bg-[#F7F7F8] p-1 rounded-lg ui-interactive shrink-0"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>

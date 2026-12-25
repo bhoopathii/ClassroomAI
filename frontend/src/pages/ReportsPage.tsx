@@ -233,7 +233,7 @@ export const ReportsPage: React.FC = () => {
                     </div>
                     <a
                       href={getRecordedVideoUrl(vid.video_url, true)}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[#111111] hover:bg-[#2B2B2B] text-white text-[12px] font-medium whitespace-nowrap transition-colors"
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[#111111] hover:bg-[#2B2B2B] text-white text-[12px] font-medium whitespace-nowrap ui-interactive"
                     >
                       <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
                       <span>Download MP4</span>
@@ -273,7 +273,7 @@ export const ReportsPage: React.FC = () => {
                 {auditLogs.map((log) => {
                   const stu = allStudents.find((s) => s.id === log.student_id);
                   return (
-                    <tr key={log.id} className="hover:bg-[#F7F7F8] transition-colors">
+                    <tr key={log.id} className="hover:bg-[#F7F7F8] ui-row">
                       <td className="py-3 px-5 font-medium text-[#111111] whitespace-nowrap">
                         {stu ? `${stu.full_name} (${stu.roll_number})` : log.student_id}
                       </td>

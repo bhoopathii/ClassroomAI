@@ -183,7 +183,7 @@ export const AttendancePage: React.FC = () => {
                   return (
                     <tr
                       key={student.student_id}
-                      className="hover:bg-[#F7F7F8] transition-colors"
+                      className="hover:bg-[#F7F7F8] ui-row"
                     >
                       <td className="py-3 px-5 font-mono text-[12px] text-[#111111] tabular-nums whitespace-nowrap">
                         {student.roll_number}
@@ -210,7 +210,7 @@ export const AttendancePage: React.FC = () => {
                         <div className="flex items-center gap-2.5">
                           <div className="relative flex-1 h-1.5 bg-[#F7F7F8] border border-[#E5E5E7] rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-[#111111] rounded-full transition-all duration-200"
+                              className="h-full bg-[#111111] rounded-full transition-[width] duration-300 ease-apple"
                               style={{ width: `${pct}%` }}
                             />
                             <div

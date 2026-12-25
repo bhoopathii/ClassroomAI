@@ -2,11 +2,15 @@
 ClassroomAI - Student Management & Consent Endpoints
 """
 
+from datetime import datetime
+import io
 import json
+import logging
 import threading
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
@@ -21,8 +25,14 @@ from ..database.models import (
     StudentFaceEmbedding,
 )
 from ..schemas.schemas import StudentCreate, StudentResponse, ConsentUpdate, SeatingAssignmentCreate
+from ..services.session_manager import session_manager
 from src.face_recognition.face_detector import FaceDetector
 from src.face_recognition.arcface import ArcFaceEmbedder
+
+logger = logging.getLogger("ClassroomAI.StudentsAPI")
+
+DUPLICATE_ENROLLMENT_SIMILARITY_THRESHOLD = 0.72
+MAX_FACE_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB
 
 router = APIRouter(prefix="/students", tags=["Students"])
 
@@ -40,17 +50,41 @@ def _get_face_tools():
     return _face_detector, _arcface_embedder
 
 
+def _decode_uploaded_image(raw_bytes: bytes) -> Optional[np.ndarray]:
+    """Decode uploaded image bytes cleanly while honoring EXIF orientation tags."""
+    if not raw_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as pil_img:
+            oriented = ImageOps.exif_transpose(pil_img)
+            rgb = np.asarray(oriented.convert("RGB"), dtype=np.uint8)
+            if rgb.size > 0:
+                return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    except Exception:
+        pass
+    np_arr = np.frombuffer(raw_bytes, np.uint8)
+    return cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+
+
 def _detect_and_embed_face(image: np.ndarray):
-    """Run MediaPipe face detection and ArcFace embedding under a lock."""
+    """Run strict enrollment face detection, 5-pt alignment, quality check, and ArcFace embedding."""
     with _face_tools_lock:
         detector, embedder = _get_face_tools()
         if not embedder.is_pretrained_loaded:
-            return None, embedder, "UNVERIFIED_WEIGHTS"
-        face_res = detector.detect_face_in_crop(image)
-        if face_res is None or face_res.get("is_fallback", False):
-            return None, embedder, "NO_FACE"
-        embedding = embedder.extract_embedding(face_res["face_crop"])
-        return embedding, embedder, "OK"
+            return None, embedder, "UNVERIFIED_WEIGHTS", {"message": "Pretrained ArcFace weights unavailable."}
+
+        ext = detector.extract_enrollment_face(image)
+        if not ext.get("ok"):
+            return None, embedder, ext.get("status", "NO_FACE"), ext
+
+        embedding = embedder.extract_embedding(ext["face_crop"])
+        norm = float(np.linalg.norm(embedding))
+        if not np.all(np.isfinite(embedding)) or norm <= 1e-6:
+            return None, embedder, "INVALID_EMBEDDING", {
+                "message": "Generated face embedding is invalid; please retry with another photo."
+            }
+        embedding = (embedding / norm).astype(np.float32)
+        return embedding, embedder, "OK", ext
 
 
 @router.get("", response_model=List[StudentResponse])
@@ -92,6 +126,7 @@ def create_student(s_in: StudentCreate, db: Session = Depends(get_db)):
     consent = ConsentRecord(
         student_id=student.id,
         consent_given=s_in.consent_given,
+        consent_timestamp=datetime.utcnow() if s_in.consent_given else None,
         alternative_attendance_mode=s_in.alternative_attendance_mode
     )
     db.add(consent)
@@ -116,6 +151,7 @@ def update_consent(student_id: str, consent_in: ConsentUpdate, db: Session = Dep
         raise HTTPException(status_code=404, detail="Student consent record not found.")
 
     consent.consent_given = consent_in.consent_given
+    consent.consent_timestamp = datetime.utcnow() if consent_in.consent_given else None
     if consent_in.alternative_mode:
         consent.alternative_attendance_mode = consent_in.alternative_mode
 
@@ -128,6 +164,7 @@ def update_consent(student_id: str, consent_in: ConsentUpdate, db: Session = Dep
         )
 
     db.commit()
+    session_manager.sync_student_biometrics(student_id, db)
     return {
         "message": "Consent updated successfully",
         "consent_given": consent.consent_given,
@@ -153,23 +190,73 @@ async def enroll_student_face(
         )
 
     raw_bytes = await file.read()
-    np_arr = np.frombuffer(raw_bytes, np.uint8)
-    image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    if len(raw_bytes) > MAX_FACE_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds 15 MB size limit.")
+    image = await run_in_threadpool(_decode_uploaded_image, raw_bytes)
     if image is None:
         raise HTTPException(status_code=400, detail="Invalid image file.")
 
-    embedding, embedder, status_code = await run_in_threadpool(_detect_and_embed_face, image)
+    embedding, embedder, status_code, details = await run_in_threadpool(_detect_and_embed_face, image)
     if status_code == "UNVERIFIED_WEIGHTS":
         raise HTTPException(
             status_code=503,
             detail="Pretrained ArcFace weights are not loaded; cannot enroll face embeddings.",
         )
-    if status_code == "NO_FACE" or embedding is None:
-        raise HTTPException(
-            status_code=400,
-            detail="No genuine face detected in reference photograph. Please upload a clear frontal face photo.",
+    if status_code != "OK" or embedding is None:
+        detail_msg = (details or {}).get(
+            "message",
+            "No genuine face detected in reference photograph. Please upload a clear frontal face photo.",
         )
-    # Replace previous embeddings so averaged centroid stays aligned with current detector
+        logger.warning(
+            "[FaceEnroll] Rejected photo for student=%s (%s): status=%s face_count=%s quality=%s",
+            student.roll_number,
+            student.full_name,
+            status_code,
+            (details or {}).get("face_count"),
+            (details or {}).get("quality"),
+        )
+        raise HTTPException(status_code=400, detail=detail_msg)
+
+    # Guard against accidentally enrolling another student's photograph under a wrong student ID
+    other_rows = (
+        db.query(StudentFaceEmbedding, Student)
+        .join(Student, Student.id == StudentFaceEmbedding.student_id)
+        .filter(StudentFaceEmbedding.student_id != student_id)
+        .all()
+    )
+    for other_emb, other_stu in other_rows:
+        try:
+            other_vec = np.array(json.loads(other_emb.embedding_json), dtype=np.float32)
+            other_norm = float(np.linalg.norm(other_vec))
+            if other_norm <= 1e-6:
+                continue
+            other_vec = other_vec / other_norm
+            sim = float(np.dot(embedding, other_vec))
+            if sim >= DUPLICATE_ENROLLMENT_SIMILARITY_THRESHOLD:
+                logger.warning(
+                    "[FaceEnroll] Duplicate photo rejected for %s (%s): matches %s (%s) sim=%.3f",
+                    student.roll_number,
+                    student.full_name,
+                    other_stu.roll_number,
+                    other_stu.full_name,
+                    sim,
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Reference photo closely matches already enrolled student "
+                        f"'{other_stu.full_name}' ({other_stu.roll_number}). "
+                        "Verify you selected the right student."
+                    ),
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            continue
+
+    # Replace previous embeddings cleanly so re-enrollment updates to latest high-quality vector
     db.query(StudentFaceEmbedding).filter(StudentFaceEmbedding.student_id == student_id).delete()
     emb_record = StudentFaceEmbedding(
         student_id=student_id,
@@ -179,6 +266,23 @@ async def enroll_student_face(
     db.add(emb_record)
     db.commit()
 
+    # Sync newly enrolled / re-enrolled biometric reference into any active sessions
+    session_manager.sync_student_biometrics(student_id, db)
+
+    quality = (details or {}).get("quality", {})
+    logger.info(
+        "[FaceEnroll] Enrolled student=%s (%s) roll=%s model=%s det=%.3f blur=%.1f yaw=%.3f dim=%s norm=%.4f",
+        student.id,
+        student.full_name,
+        student.roll_number,
+        embedder.onnx_path.name,
+        float((details or {}).get("score", 0.0)),
+        float(quality.get("blur_score", 0.0)),
+        float(quality.get("yaw_proxy", 0.0)),
+        quality.get("min_dim"),
+        float(np.linalg.norm(embedding)),
+    )
+
     total = db.query(StudentFaceEmbedding).filter(StudentFaceEmbedding.student_id == student_id).count()
     return {
         "message": "Reference face enrolled successfully",
@@ -186,6 +290,8 @@ async def enroll_student_face(
         "embedding_dim": len(embedding),
         "model_name": embedder.onnx_path.name,
         "total_embeddings": total,
+        "face_count": int((details or {}).get("face_count", 1)),
+        "quality": quality,
     }
 
 

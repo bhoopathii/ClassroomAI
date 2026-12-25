@@ -126,7 +126,7 @@ export const ObservationsPage: React.FC = () => {
 
                     <div className="h-1.5 bg-[#E5E5E7] rounded-full overflow-hidden">
                       <div
-                        className="h-full rounded-full transition-all duration-200"
+                        className="h-full rounded-full transition-[width] duration-300 ease-apple"
                         style={{
                           width: `${Math.min(100, pct)}%`,
                           backgroundColor: meta.barColor,

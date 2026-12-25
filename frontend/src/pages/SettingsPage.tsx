@@ -84,7 +84,7 @@ export const SettingsPage: React.FC = () => {
                     key={cls.id}
                     type="button"
                     onClick={() => setSelectedClassroomId(cls.id)}
-                    className={`p-3.5 rounded-xl border text-left transition-all duration-150 ${
+                    className={`p-3.5 rounded-xl border text-left ui-interactive-card ${
                       isSelected
                         ? 'bg-[#F7F7F8] border-[#111111]'
                         : 'bg-white border-[#E5E5E7] hover:bg-[#F7F7F8]'

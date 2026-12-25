@@ -98,7 +98,7 @@ class PostureAnalyzer:
             rgb = cv2.resize(
                 rgb,
                 (160, max(32, int(rgb.shape[0] * scale))),
-                interpolation=cv2.INTER_CUBIC,
+                interpolation=cv2.INTER_LINEAR,
             )
         results = self._pose.process(rgb)
         if not results.pose_landmarks:

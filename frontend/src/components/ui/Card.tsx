@@ -3,11 +3,13 @@ import { cn } from './cn';
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   padding?: 'none' | 'sm' | 'md' | 'lg';
+  interactive?: boolean;
 }
 
 export const Card: React.FC<CardProps> = ({
   className,
   padding = 'none',
+  interactive = false,
   children,
   ...props
 }) => {
@@ -24,6 +26,7 @@ export const Card: React.FC<CardProps> = ({
     <div
       className={cn(
         'bg-white border border-[#E5E5E7] rounded-xl print-card',
+        interactive && 'ui-interactive-card',
         paddingCls,
         className
       )}

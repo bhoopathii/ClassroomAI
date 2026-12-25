@@ -33,7 +33,7 @@ const SettingsPage = lazy(() =>
 );
 
 const PageFallback: React.FC = () => (
-  <div className="space-y-4">
+  <div className="space-y-4 animate-fade-in">
     <Skeleton className="h-24 w-full" rounded="xl" />
     <Skeleton className="h-80 w-full" rounded="xl" />
   </div>
@@ -44,15 +44,17 @@ const PageRouter: React.FC = () => {
 
   return (
     <Suspense fallback={<PageFallback />}>
-      {activePage === 'overview' && <OverviewPage />}
-      {activePage === 'live' && <LiveMonitoringPage />}
-      {activePage === 'students' && <StudentsPage />}
-      {activePage === 'attendance' && <AttendancePage />}
-      {activePage === 'seating' && <SeatingPage />}
-      {activePage === 'observations' && <ObservationsPage />}
-      {activePage === 'analytics' && <AnalyticsPage />}
-      {activePage === 'reports' && <ReportsPage />}
-      {activePage === 'settings' && <SettingsPage />}
+      <div key={activePage} className="animate-page-enter">
+        {activePage === 'overview' && <OverviewPage />}
+        {activePage === 'live' && <LiveMonitoringPage />}
+        {activePage === 'students' && <StudentsPage />}
+        {activePage === 'attendance' && <AttendancePage />}
+        {activePage === 'seating' && <SeatingPage />}
+        {activePage === 'observations' && <ObservationsPage />}
+        {activePage === 'analytics' && <AnalyticsPage />}
+        {activePage === 'reports' && <ReportsPage />}
+        {activePage === 'settings' && <SettingsPage />}
+      </div>
     </Suspense>
   );
 };

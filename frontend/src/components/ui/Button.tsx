@@ -45,7 +45,7 @@ export const Button: React.FC<ButtonProps> = ({
       type={type}
       disabled={disabled || loading}
       className={cn(
-        'inline-flex items-center justify-center font-medium transition-all duration-150 ease-out active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]/20 disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap',
+        'group inline-flex items-center justify-center font-medium transition-[transform,background-color,border-color,color,box-shadow,opacity] duration-150 ease-apple hover:scale-[1.012] active:scale-[0.975] active:duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]/20 disabled:opacity-45 disabled:pointer-events-none disabled:hover:scale-100 whitespace-nowrap',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],
         className
@@ -55,7 +55,9 @@ export const Button: React.FC<ButtonProps> = ({
       {loading ? (
         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.5} />
       ) : icon ? (
-        <span className="shrink-0 inline-flex items-center">{icon}</span>
+        <span className="shrink-0 inline-flex items-center transition-transform duration-150 ease-apple group-hover:scale-105 group-active:scale-95">
+          {icon}
+        </span>
       ) : null}
       {children && <span>{children}</span>}
     </button>

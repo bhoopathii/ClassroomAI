@@ -14,6 +14,7 @@ import {
   AuthTokenResponse,
   Classroom,
   EnrolledStudent,
+  getAnnotatedFrameUrl,
   LectureSession,
   ManualReviewQueue,
   ProcessFrameResponse,
@@ -149,6 +150,17 @@ interface ClassroomContextValue {
 
   videoStatusMsg: string | null;
   clearVideoStatusMsg: () => void;
+  uploadedVideoUrl: string | null;
+  uploadedVideoName: string | null;
+  clearUploadedVideo: () => void;
+  annotatedFrameUrl: string | null;
+  videoTimeline: ProcessFrameResponse[];
+  replayIndex: number;
+  setReplayIndex: (index: number) => void;
+  replayPlaying: boolean;
+  setReplayPlaying: (playing: boolean) => void;
+  videoProgress: { processed: number; total: number | null } | null;
+  clearAnnotatedPreview: () => void;
 
   teacherName: string;
   setTeacherName: (name: string) => void;
@@ -216,6 +228,15 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [behaviourSummary, setBehaviourSummary] = useState<SessionBehaviourSummary | null>(null);
 
   const [videoStatusMsg, setVideoStatusMsg] = useState<string | null>(null);
+  const [uploadedVideoUrl, setUploadedVideoUrl] = useState<string | null>(null);
+  const [uploadedVideoName, setUploadedVideoName] = useState<string | null>(null);
+  const uploadedVideoUrlRef = useRef<string | null>(null);
+  const [annotatedFrameUrl, setAnnotatedFrameUrl] = useState<string | null>(null);
+  const [videoTimeline, setVideoTimeline] = useState<ProcessFrameResponse[]>([]);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [videoProgress, setVideoProgress] = useState<{ processed: number; total: number | null } | null>(null);
+  const isVideoProcessingRef = useRef(false);
   const [overrideTarget, setOverrideTarget] = useState<OverrideTarget | null>(null);
 
   const [teacherName, setTeacherNameState] = useState<string>(() =>
@@ -311,6 +332,27 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearError = useCallback(() => setError(null), []);
   const clearVideoStatusMsg = useCallback(() => setVideoStatusMsg(null), []);
+  const clearUploadedVideo = useCallback(() => {
+    if (uploadedVideoUrlRef.current) {
+      URL.revokeObjectURL(uploadedVideoUrlRef.current);
+      uploadedVideoUrlRef.current = null;
+    }
+    setUploadedVideoUrl(null);
+    setUploadedVideoName(null);
+  }, []);
+
+  const clearAnnotatedPreview = useCallback(() => {
+    setReplayPlaying(false);
+    setReplayIndex(0);
+    setVideoTimeline([]);
+    setAnnotatedFrameUrl(null);
+    setVideoProgress(null);
+    if (!streamRef.current) {
+      setLatestFrame(null);
+      setEstimatedFps(0);
+    }
+    clearUploadedVideo();
+  }, [clearUploadedVideo]);
 
   const loadBaseData = useCallback(async () => {
     setLoading(true);
@@ -328,7 +370,7 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         prev && clsList.some((c) => c.id === prev) ? prev : clsList[0]?.id || ''
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Backend unavailable — ensure FastAPI is running on port 8000.');
+      setError(err instanceof Error ? err.message : 'Backend unavailable — ensure FastAPI is running.');
     } finally {
       setLoading(false);
     }
@@ -510,7 +552,10 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setLatestFrame(null);
 
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
       streamRef.current = null;
     }
     setLiveStream(null);
@@ -531,8 +576,68 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [selectedSession, stopLiveCamera]);
 
   useEffect(() => {
-    return () => stopLiveCamera();
-  }, [stopLiveCamera]);
+    return () => {
+      stopLiveCamera();
+      clearUploadedVideo();
+    };
+  }, [clearUploadedVideo, stopLiveCamera]);
+
+  useEffect(() => {
+    clearAnnotatedPreview();
+  }, [clearAnnotatedPreview, selectedSessionId]);
+
+  useEffect(() => {
+    const isActive = selectedSession?.status === 'ACTIVE';
+    if (!selectedSessionId || !isActive || liveStream || isVideoProcessingRef.current) {
+      return;
+    }
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const state = await api.getLatestFrameState(selectedSessionId, controller.signal);
+        if (controller.signal.aborted || isVideoProcessingRef.current || streamRef.current) return;
+        if (state.has_image && state.latest_frame) {
+          setLatestFrame(state.latest_frame);
+          setAnnotatedFrameUrl(getAnnotatedFrameUrl(selectedSessionId, state.latest_frame.frame_idx));
+          if (state.available_frames.length > 0) {
+            const timeline = await api.getVideoFramesTimeline(selectedSessionId, controller.signal);
+            if (!controller.signal.aborted && timeline.frames.length > 0 && !streamRef.current) {
+              setVideoTimeline(timeline.frames);
+              setReplayIndex(Math.max(0, timeline.frames.length - 1));
+            }
+          }
+        }
+      } catch {
+        // ignore abort or transient preview fetch errors
+      }
+    })();
+    return () => controller.abort();
+  }, [liveStream, selectedSession?.status, selectedSessionId]);
+
+  useEffect(() => {
+    if (!replayPlaying || videoTimeline.length <= 1 || liveStream) return;
+    const timer = window.setInterval(() => {
+      setReplayIndex((prev) => (prev + 1) % videoTimeline.length);
+    }, 220);
+    return () => window.clearInterval(timer);
+  }, [liveStream, replayPlaying, videoTimeline.length]);
+
+  useEffect(() => {
+    if (liveStream || videoTimeline.length === 0 || !selectedSessionId) return;
+    const safeIdx = Math.min(Math.max(0, replayIndex), videoTimeline.length - 1);
+    const frame = videoTimeline[safeIdx];
+    if (!frame) return;
+    setLatestFrame(frame);
+    setAnnotatedFrameUrl(getAnnotatedFrameUrl(selectedSessionId, frame.frame_idx));
+    setEstimatedFps(frame.latency_ms > 0 ? Math.round((1000 / frame.latency_ms) * 10) / 10 : 5);
+
+    const nextIdx = (safeIdx + 1) % videoTimeline.length;
+    const nextFrame = videoTimeline[nextIdx];
+    if (nextFrame) {
+      const preloadImg = new Image();
+      preloadImg.src = getAnnotatedFrameUrl(selectedSessionId, nextFrame.frame_idx);
+    }
+  }, [liveStream, replayIndex, selectedSessionId, videoTimeline]);
 
   const scheduleFrameLoop = useCallback(
     (generation: number, sessionId: string) => {
@@ -546,20 +651,33 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return;
         }
 
+        const activeTracks = streamRef.current?.getVideoTracks() || [];
+        if (activeTracks.length === 0 || activeTracks.every((t) => t.readyState !== 'live')) {
+          const msg = 'Built-in webcam disconnected during monitoring.';
+          setLiveCamError(msg);
+          setError(msg);
+          stopLiveCamera();
+          return;
+        }
+
         const video = captureVideoRef.current;
         if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
           if (!captureCanvasRef.current) {
             captureCanvasRef.current = document.createElement('canvas');
           }
           const canvas = captureCanvasRef.current;
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
+          const maxCaptureW = 960;
+          const captureScale = video.videoWidth > maxCaptureW ? maxCaptureW / video.videoWidth : 1;
+          const targetW = Math.max(1, Math.round(video.videoWidth * captureScale));
+          const targetH = Math.max(1, Math.round(video.videoHeight * captureScale));
+          if (canvas.width !== targetW) canvas.width = targetW;
+          if (canvas.height !== targetH) canvas.height = targetH;
           const ctx = canvas.getContext('2d');
 
           if (ctx) {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            ctx.drawImage(video, 0, 0, targetW, targetH);
             const blob = await new Promise<Blob | null>((resolve) =>
-              canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
+              canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.75)
             );
 
             if (
@@ -607,11 +725,11 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           camStatusRef.current === 'active' &&
           sessionGenerationRef.current === generation
         ) {
-          loopTimerRef.current = window.setTimeout(tick, 450);
+          loopTimerRef.current = window.setTimeout(tick, 80);
         }
       };
 
-      loopTimerRef.current = window.setTimeout(tick, 300);
+      loopTimerRef.current = window.setTimeout(tick, 80);
     },
     [clearLoopTimer, stopLiveCamera]
   );
@@ -623,6 +741,7 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     setError(null);
     setLiveCamError(null);
+    clearAnnotatedPreview();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       const msg = 'Browser camera unavailable. Use localhost or HTTPS.';
@@ -639,15 +758,41 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     activeSessionIdForCamRef.current = selectedSession.id;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      } catch (constraintErr) {
+        if (
+          constraintErr instanceof DOMException &&
+          (constraintErr.name === 'OverconstrainedError' ||
+            constraintErr.name === 'ConstraintNotSatisfiedError')
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } else {
+          throw constraintErr;
+        }
+      }
 
       if (sessionGenerationRef.current !== generation) {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
         return;
       }
+
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          if (streamRef.current !== stream || sessionGenerationRef.current !== generation) return;
+          const msg = 'Built-in webcam disconnected during monitoring.';
+          setLiveCamError(msg);
+          setError(msg);
+          stopLiveCamera();
+        };
+      });
 
       if (!captureVideoRef.current) {
         const hiddenVideo = document.createElement('video');
@@ -666,12 +811,25 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLiveCamStatus('active');
       scheduleFrameLoop(generation, selectedSession.id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Camera permission denied.';
+      let msg = 'Camera permission denied.';
+      if (err instanceof DOMException) {
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+          msg = 'Built-in camera permission denied. Allow camera access in your browser site settings.';
+        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+          msg = 'No built-in laptop camera detected.';
+        } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+          msg = 'Built-in camera is busy in another application.';
+        } else if (err.message) {
+          msg = err.message;
+        }
+      } else if (err instanceof Error) {
+        msg = err.message;
+      }
       setLiveCamError(msg);
       setError(msg);
       stopLiveCamera();
     }
-  }, [scheduleFrameLoop, selectedSession, stopLiveCamera]);
+  }, [clearAnnotatedPreview, scheduleFrameLoop, selectedSession, stopLiveCamera]);
 
   const pauseLiveCamera = useCallback(() => {
     if (camStatusRef.current !== 'active') return;
@@ -726,10 +884,12 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const stopLecture = useCallback(async () => {
     if (!selectedSessionId) return;
     stopLiveCamera();
+    clearAnnotatedPreview();
     setPendingAction('stopLecture');
     setError(null);
     try {
       await api.stopSession(selectedSessionId);
+      clearUploadedVideo();
       await loadClassroomData(selectedClassroomId);
       await loadSessionData(selectedSessionId);
       await refreshRecordedVideos();
@@ -738,29 +898,148 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } finally {
       setPendingAction(null);
     }
-  }, [loadClassroomData, loadSessionData, refreshRecordedVideos, selectedClassroomId, selectedSessionId, stopLiveCamera]);
+  }, [clearAnnotatedPreview, clearUploadedVideo, loadClassroomData, loadSessionData, refreshRecordedVideos, selectedClassroomId, selectedSessionId, stopLiveCamera]);
+
+  const runVideoProcessingWithPolling = useCallback(
+    async (
+      sessionId: string,
+      maxFrames: number,
+      preserveUploadedFile: boolean,
+      taskFn: () => Promise<{ session_id: string; frames_processed: number; latest_frame?: ProcessFrameResponse | null }>
+    ) => {
+      stopLiveCamera();
+      setReplayPlaying(false);
+      setReplayIndex(0);
+      setVideoTimeline([]);
+      setAnnotatedFrameUrl(null);
+      setLatestFrame(null);
+      setEstimatedFps(0);
+      if (!preserveUploadedFile) {
+        clearUploadedVideo();
+      }
+      isVideoProcessingRef.current = true;
+      setVideoProgress({ processed: 0, total: maxFrames });
+
+      let pollingCancelled = false;
+      let pollTimer: number | null = null;
+      const pollState: { abort: AbortController | null } = { abort: null };
+      let lastSeenFrameIdx = -1;
+      let lastFrameTime = performance.now();
+
+      const schedulePoll = () => {
+        if (pollingCancelled) return;
+        pollTimer = window.setTimeout(runPoll, 500);
+      };
+
+      const runPoll = async () => {
+        if (pollingCancelled) return;
+        pollState.abort?.abort();
+        const ctrl = new AbortController();
+        pollState.abort = ctrl;
+        try {
+          const state = await api.getLatestFrameState(sessionId, ctrl.signal);
+          if (pollingCancelled) return;
+          setVideoProgress({ processed: state.frames_processed, total: state.total_frames });
+          if (state.frames_processed > 0) {
+            setVideoStatusMsg(
+              `Processing frame ${state.frames_processed}${state.total_frames ? ` of ${state.total_frames}` : ''}...`
+            );
+          }
+          if (state.latest_frame && state.latest_frame.frame_idx !== lastSeenFrameIdx) {
+            const now = performance.now();
+            if (lastSeenFrameIdx !== -1) {
+              const dt = (now - lastFrameTime) / 1000;
+              if (dt > 0) setEstimatedFps(Math.round((1 / dt) * 10) / 10);
+            }
+            lastFrameTime = now;
+            lastSeenFrameIdx = state.latest_frame.frame_idx;
+            setLatestFrame(state.latest_frame);
+            if (state.has_image) {
+              setAnnotatedFrameUrl(getAnnotatedFrameUrl(sessionId, state.latest_frame.frame_idx));
+            }
+            if (state.frames_processed % 5 === 0) {
+              void loadSessionData(sessionId);
+            }
+          }
+        } catch {
+          // ignore transient poll errors while video processing runs
+        } finally {
+          if (!pollingCancelled) {
+            schedulePoll();
+          }
+        }
+      };
+
+      pollTimer = window.setTimeout(runPoll, 350);
+
+      try {
+        const res = await taskFn();
+        pollingCancelled = true;
+        if (pollTimer !== null) window.clearTimeout(pollTimer);
+        pollState.abort?.abort();
+
+        try {
+          const timeline = await api.getVideoFramesTimeline(sessionId);
+          if (timeline.frames.length > 0) {
+            setVideoTimeline(timeline.frames);
+            setReplayIndex(0);
+            setReplayPlaying(timeline.frames.length > 1);
+            setLatestFrame(timeline.frames[0]);
+            setAnnotatedFrameUrl(getAnnotatedFrameUrl(sessionId, timeline.frames[0].frame_idx));
+          } else if (res.latest_frame) {
+            setLatestFrame(res.latest_frame);
+            setAnnotatedFrameUrl(getAnnotatedFrameUrl(sessionId, res.latest_frame.frame_idx));
+          }
+        } catch {
+          if (res.latest_frame) {
+            setLatestFrame(res.latest_frame);
+            setAnnotatedFrameUrl(getAnnotatedFrameUrl(sessionId, res.latest_frame.frame_idx));
+          }
+        }
+
+        await loadSessionData(sessionId);
+        return res;
+      } finally {
+        pollingCancelled = true;
+        if (pollTimer !== null) window.clearTimeout(pollTimer);
+        pollState.abort?.abort();
+        isVideoProcessingRef.current = false;
+        setVideoProgress(null);
+      }
+    },
+    [clearUploadedVideo, loadSessionData, stopLiveCamera]
+  );
 
   const processVideoSource = useCallback(
     async (sourcePath: string, maxFrames: number) => {
       if (!selectedSessionId) return;
       setPendingAction('processVideo');
       setError(null);
-      setVideoStatusMsg(null);
+      setVideoStatusMsg('Starting video analysis...');
+      const cleanedSource = sourcePath.trim().replace(/^["']+|["']+$/g, '');
+      const targetFrames = Math.max(1, Number(maxFrames) || 30);
       try {
-        const res = await api.processSessionVideo(
-          selectedSessionId,
-          sourcePath.trim() || undefined,
-          Math.max(1, Number(maxFrames) || 30)
+        const res = await runVideoProcessingWithPolling(selectedSessionId, targetFrames, false, () =>
+          api.processSessionVideo(selectedSessionId, cleanedSource || undefined, targetFrames)
         );
-        setVideoStatusMsg(`Processed ${res.frames_processed} frames.`);
-        await loadSessionData(selectedSessionId);
+        setVideoStatusMsg(
+          `Processed ${res.frames_processed} frames. Playing analyzed preview — click Stop Lecture to save the annotated MP4 to Reports.`
+        );
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to process source.');
+        setVideoStatusMsg(null);
+        const rawMsg = err instanceof Error ? err.message : 'Failed to process source.';
+        if (!sourcePath.trim() && rawMsg.startsWith('Unable to open video source:')) {
+          setError(
+            `${rawMsg} — enter a local video file path or use Upload Video (click Stop Lecture to view annotated recordings in Reports).`
+          );
+        } else {
+          setError(rawMsg);
+        }
       } finally {
         setPendingAction(null);
       }
     },
-    [loadSessionData, selectedSessionId]
+    [runVideoProcessingWithPolling, selectedSessionId]
   );
 
   const uploadVideoFile = useCallback(
@@ -768,22 +1047,28 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!selectedSessionId) return;
       setPendingAction('uploadVideo');
       setError(null);
-      setVideoStatusMsg(null);
+      setVideoStatusMsg(`Uploading and analyzing ${file.name}...`);
+      clearUploadedVideo();
+      const previewUrl = URL.createObjectURL(file);
+      uploadedVideoUrlRef.current = previewUrl;
+      setUploadedVideoUrl(previewUrl);
+      setUploadedVideoName(file.name);
+      const targetFrames = Math.max(1, Number(maxFrames) || 30);
       try {
-        const res = await api.uploadSessionVideo(
-          selectedSessionId,
-          file,
-          Math.max(1, Number(maxFrames) || 30)
+        const res = await runVideoProcessingWithPolling(selectedSessionId, targetFrames, true, () =>
+          api.uploadSessionVideo(selectedSessionId, file, targetFrames)
         );
-        setVideoStatusMsg(`Processed ${res.frames_processed} frames from ${file.name}.`);
-        await loadSessionData(selectedSessionId);
+        setVideoStatusMsg(
+          `Processed ${res.frames_processed} frames from ${file.name}. Playing analyzed preview — click Stop Lecture to save the annotated MP4 to Reports.`
+        );
       } catch (err) {
+        setVideoStatusMsg(null);
         setError(err instanceof Error ? err.message : 'Failed to upload video.');
       } finally {
         setPendingAction(null);
       }
     },
-    [loadSessionData, selectedSessionId]
+    [clearUploadedVideo, runVideoProcessingWithPolling, selectedSessionId]
   );
 
   const confirmTrack = useCallback(
@@ -1089,6 +1374,17 @@ export const ClassroomProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     stopLiveCamera,
     videoStatusMsg,
     clearVideoStatusMsg,
+    uploadedVideoUrl,
+    uploadedVideoName,
+    clearUploadedVideo,
+    annotatedFrameUrl,
+    videoTimeline,
+    replayIndex,
+    setReplayIndex,
+    replayPlaying,
+    setReplayPlaying,
+    videoProgress,
+    clearAnnotatedPreview,
     teacherName,
     setTeacherName,
     authUser,

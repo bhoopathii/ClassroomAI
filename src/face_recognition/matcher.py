@@ -8,7 +8,7 @@ for non-consenting students.
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 
 logger = logging.getLogger("ClassroomAI.FaceMatcher")
@@ -46,6 +46,16 @@ class StudentProfile:
         mean_emb = np.mean(all_embs, axis=0)
         mean_norm = np.linalg.norm(mean_emb)
         self.average_embedding = mean_emb / mean_norm if mean_norm > 1e-6 else mean_emb
+
+    def similarity_to(self, query_unit: np.ndarray) -> float:
+        """Compute best cosine similarity across centroid and individual multi-pose references."""
+        if self.average_embedding is None:
+            return -1.0
+        centroid_sim = float(np.dot(query_unit, self.average_embedding))
+        if len(self.embeddings) <= 1:
+            return centroid_sim
+        best_ref_sim = max(float(np.dot(query_unit, ref)) for ref in self.embeddings)
+        return 0.6 * centroid_sim + 0.4 * best_ref_sim
 
 
 @dataclass
@@ -112,53 +122,67 @@ class FaceMatcher:
             logger.info(f"Consent REVOKED for student: {profile.roll_number}. Biometric embeddings purged.")
         return True
 
-    def match(self, query_embedding: np.ndarray) -> MatchResult:
+    def score_candidates(
+        self,
+        query_embedding: np.ndarray,
+        exclude_student_ids: Optional[Set[str]] = None,
+    ) -> List[Tuple[StudentProfile, float]]:
+        """Score query embedding against all consented enrolled students with references."""
+        norm = np.linalg.norm(query_embedding)
+        if norm <= 1e-6:
+            return []
+        query = query_embedding / norm
+        scored: List[Tuple[StudentProfile, float]] = []
+        for profile in self.registry.values():
+            if not profile.consent_given or profile.average_embedding is None:
+                continue
+            if exclude_student_ids and profile.student_id in exclude_student_ids:
+                continue
+            scored.append((profile, profile.similarity_to(query)))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored
+
+    def match(
+        self,
+        query_embedding: np.ndarray,
+        threshold_override: Optional[float] = None,
+        min_margin: float = 0.0,
+        exclude_student_ids: Optional[Set[str]] = None,
+    ) -> MatchResult:
         """
         Compare query embedding against all consented enrolled students.
 
         Returns:
-            MatchResult. If best similarity < threshold, status is UNKNOWN.
-            Never forces an identity match.
+            MatchResult. If best similarity < threshold or margin between top-2 candidates
+            is below min_margin, status is UNKNOWN. Never forces an identity match.
         """
-        # Ensure unit norm
-        norm = np.linalg.norm(query_embedding)
-        if norm > 1e-6:
-            query = query_embedding / norm
-        else:
+        scored = self.score_candidates(query_embedding, exclude_student_ids=exclude_student_ids)
+        if not scored:
             return MatchResult(False, None, None, "Unknown", 0.0, "UNKNOWN")
 
-        best_sim = -1.0
-        best_profile: Optional[StudentProfile] = None
+        best_profile, best_sim = scored[0]
+        second_sim = scored[1][1] if len(scored) >= 2 else -1.0
+        eff_threshold = self.similarity_threshold if threshold_override is None else float(threshold_override)
 
-        # Compare only against students who gave informed consent and have registered embeddings
-        for profile in self.registry.values():
-            if not profile.consent_given or profile.average_embedding is None:
-                continue
-
-            sim = float(np.dot(query, profile.average_embedding))
-            if sim > best_sim:
-                best_sim = sim
-                best_profile = profile
-
-        # Check threshold
-        if best_profile is not None and best_sim >= self.similarity_threshold:
+        margin_ok = len(scored) < 2 or min_margin <= 0.0 or (best_sim - second_sim) >= min_margin
+        if best_sim >= eff_threshold and margin_ok:
             return MatchResult(
                 matched=True,
                 student_id=best_profile.student_id,
                 roll_number=best_profile.roll_number,
                 name=best_profile.full_name,
                 similarity=round(best_sim, 3),
-                status="VERIFIED_IDENTITY"
+                status="VERIFIED_IDENTITY",
             )
 
-        # Fallback to UNKNOWN when confidence is insufficient
+        # Fallback to UNKNOWN when confidence or ambiguity margin is insufficient
         return MatchResult(
             matched=False,
             student_id=None,
             roll_number=None,
             name="Unknown",
             similarity=round(max(0.0, best_sim), 3),
-            status="UNKNOWN"
+            status="UNKNOWN",
         )
 
     def get_non_consenting_students(self) -> List[StudentProfile]:

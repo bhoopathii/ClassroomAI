@@ -1,12 +1,11 @@
 """
 ClassroomAI - Multi-Modal Classroom Feature Extractor
-Combines YOLO bounding boxes, 6DRepNet head pose, and MediaPipe posture into a unified
-12-dimensional feature vector per student for the TSM and XGBoost classifiers.
+Combines YOLO bounding boxes, head pose (FaceMesh / solvePnP), and MediaPipe posture
+into a unified 12-dimensional feature vector per student for TSM and XGBoost classifiers.
 """
 
 import logging
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Any
+from typing import Dict, Optional, Tuple, Any
 import numpy as np
 
 from .head_pose import HeadPoseEstimator, HeadOrientation
@@ -44,20 +43,13 @@ class ClassroomFeatureExtractor:
         self.head_pose_estimator.close()
         self.posture_analyzer.close()
 
-    def extract_features(
-        self,
-        student_crop: np.ndarray,
-        phone_nearby: bool = False
+    @staticmethod
+    def build_feature_dict(
+        head_orientation: HeadOrientation,
+        posture: PostureFeatures,
+        phone_nearby: bool = False,
     ) -> Dict[str, Any]:
-        """
-        Extract complete posture, head orientation, and context feature dictionary and vector.
-
-        Returns:
-            Dict containing 'vector' (12-D np.ndarray), 'head_orientation', and 'posture'.
-        """
-        head_orientation = self.head_pose_estimator.estimate_from_crop(student_crop)
-        posture = self.posture_analyzer.analyze_student_crop(student_crop)
-
+        """Assemble the canonical 12-D feature dict from pre-extracted pose/head structs."""
         is_looking_down = 1.0 if head_orientation.direction == "LOOKING_DOWN" else 0.0
         is_facing_front = 1.0 if head_orientation.direction == "FACING_FORWARD" else 0.0
         is_looking_away = 1.0 if head_orientation.direction in ("LOOKING_LEFT", "LOOKING_RIGHT") else 0.0
@@ -74,12 +66,35 @@ class ClassroomFeatureExtractor:
             posture.hand_raised_confidence,
             1.0 if posture.hands_near_desk else 0.0,
             1.0 if posture.hands_near_face else 0.0,
-            1.0 if phone_nearby else 0.0
+            1.0 if phone_nearby else 0.0,
         ], dtype=np.float32)
 
         return {
             "vector": vector,
             "feature_names": FEATURE_NAMES,
             "head_orientation": head_orientation,
-            "posture": posture
+            "posture": posture,
         }
+
+    def extract_features(
+        self,
+        student_crop: np.ndarray,
+        phone_nearby: bool = False,
+        face_box_in_crop: Optional[Tuple[int, int, int, int]] = None,
+        face_kps_5pt: Optional[np.ndarray] = None,
+        face_absent_hint: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Extract complete posture, head orientation, and context feature dictionary and vector.
+
+        Returns:
+            Dict containing 'vector' (12-D np.ndarray), 'head_orientation', and 'posture'.
+        """
+        head_orientation = self.head_pose_estimator.estimate_from_crop(
+            student_crop,
+            face_box_in_crop=face_box_in_crop,
+            face_kps_5pt=face_kps_5pt,
+            face_absent_hint=face_absent_hint,
+        )
+        posture = self.posture_analyzer.analyze_student_crop(student_crop)
+        return self.build_feature_dict(head_orientation, posture, phone_nearby=phone_nearby)

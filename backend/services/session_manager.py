@@ -4,6 +4,7 @@ Connects ClassroomAIPipeline (YOLO11, ByteTrack, ArcFace, AttendanceEngine)
 with the FastAPI backend and SQLAlchemy database.
 """
 
+from collections import deque
 import json
 import logging
 import threading
@@ -36,32 +37,57 @@ RECORDED_SESSIONS_DIR = Path(__file__).resolve().parent.parent.parent / "recorde
 RECORDED_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+_BEHAVIOUR_SHORT_LABELS = {
+    "facing_teaching_area": "Facing Front",
+    "writing": "Writing",
+    "raising_hand": "Raising Hand",
+    "using_mobile_phone": "Mobile Phone",
+    "head_down_posture": "Head Down",
+    "looking_away": "Looking Away",
+    "head_resting_on_hand": "Hand on Face",
+    "reading_or_notebook": "Notebook",
+    "using_phone": "Mobile Phone",
+    "sleeping_or_head_down": "Head Down",
+    "turning_or_talking": "Looking Away",
+    "other_or_unknown": "Unknown",
+}
+
+
 def _annotate_session_frame(frame: np.ndarray, result: Dict[str, Any]) -> np.ndarray:
     """Draw student bounding boxes, identity labels, behaviour tags, and session telemetry."""
     annotated = frame.copy()
+    h, w = annotated.shape[:2]
+    font_scale = 0.45 if w >= 1000 else 0.5
     for obs in result.get("observations", []):
         x1, y1, x2, y2 = obs["box"]
         is_verified = bool(obs.get("is_verified"))
-        color = (16, 185, 129) if is_verified else (0, 165, 255)  # Emerald or Amber in BGR
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        color = (22, 163, 74) if is_verified else (24, 24, 27)  # Green (#16A34A) or Charcoal (#18181B) in BGR
+        box_border = (22, 163, 74) if is_verified else (255, 255, 255)
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), box_border, 2, cv2.LINE_AA)
 
+        tid = obs["track_id"]
         name = obs.get("student_name")
-        ident_text = name or ("VERIFIED" if is_verified else "Unknown")
-        beh = obs.get("behaviour", "other_or_unknown")
+        if name == f"Unknown {tid}":
+            ident_text = "Unknown"
+        else:
+            ident_text = name or ("VERIFIED" if is_verified else "Unknown")
+        raw_beh = obs.get("behaviour", "other_or_unknown")
+        beh = _BEHAVIOUR_SHORT_LABELS.get(raw_beh, raw_beh)
         conf = int(round(float(obs.get("confidence", 0.0)) * 100))
-        label = f"#{obs['track_id']} {ident_text} | {beh} ({conf}%)"
+        label = f"#{tid} {ident_text} | {beh} ({conf}%)"
 
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-        ly = max(th + 8, y1)
-        cv2.rectangle(annotated, (x1, ly - th - 8), (x1 + tw + 8, ly), color, -1)
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+        banner_bottom = 34
+        ly = max(banner_bottom + th + 8, y1)
+        cv2.rectangle(annotated, (x1, ly - th - 8), (x1 + tw + 10, ly), color, -1)
         cv2.putText(
             annotated,
             label,
-            (x1 + 4, ly - 4),
+            (x1 + 5, ly - 4),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            font_scale,
             (255, 255, 255),
-            2,
+            1,
             cv2.LINE_AA,
         )
 
@@ -69,8 +95,8 @@ def _annotate_session_frame(frame: np.ndarray, result: Dict[str, Any]) -> np.nda
         f"Frame {result.get('frame_idx', 0)} | Active: {result.get('active_students', 0)} | "
         f"Latency: {result.get('latency_ms', 0.0):.1f}ms"
     )
-    cv2.rectangle(annotated, (0, 0), (annotated.shape[1], 34), (24, 24, 27), -1)
-    cv2.putText(annotated, header, (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.rectangle(annotated, (0, 0), (w, 34), (24, 24, 27), -1)
+    cv2.putText(annotated, header, (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
     return annotated
 
 
@@ -89,6 +115,13 @@ class ActiveSessionContext:
     video_writer: Optional[cv2.VideoWriter] = None
     recorded_video_path: Optional[Path] = None
     recorded_frame_size: Optional[Tuple[int, int]] = None
+    preview_lock: threading.Lock = field(default_factory=threading.Lock)
+    latest_result: Optional[Dict[str, Any]] = None
+    latest_annotated_jpeg: Optional[bytes] = None
+    annotated_history: deque = field(default_factory=lambda: deque(maxlen=300))
+    video_frames_processed: int = 0
+    video_total_frames: Optional[int] = None
+    video_fps: float = 5.0
 
 
 class SessionManager:
@@ -173,6 +206,46 @@ class SessionManager:
             registered_count,
             consented_count,
         )
+        # Rehydrate prior persisted observations if recovering an ACTIVE session after server restart
+        prior_presence = (
+            db.query(PresenceObservation)
+            .filter(PresenceObservation.session_id == session.id)
+            .all()
+        )
+        for p_obs in prior_presence:
+            if p_obs.student_id not in pipeline.attendance_engine.trackers:
+                stu = db.query(Student).filter(Student.id == p_obs.student_id).first()
+                pipeline.attendance_engine.register_student(
+                    p_obs.student_id,
+                    stu.roll_number if stu else "N/A",
+                    stu.full_name if stu else "Unknown",
+                )
+            pipeline.attendance_engine.record_presence(
+                p_obs.student_id,
+                p_obs.timestamp,
+                bool(p_obs.is_verified),
+                float(p_obs.confidence or 0.0),
+            )
+        prior_overrides = (
+            db.query(AttendanceRecord)
+            .filter(
+                AttendanceRecord.session_id == session.id,
+                AttendanceRecord.manual_override == True,
+            )
+            .all()
+        )
+        for ov in prior_overrides:
+            if ov.student_id in pipeline.attendance_engine.trackers:
+                from src.attendance.attendance_engine import AttendanceStatus
+                try:
+                    pipeline.attendance_engine.apply_manual_override(
+                        student_id=ov.student_id,
+                        new_status=AttendanceStatus(ov.status),
+                        teacher_id="RecoveredSession",
+                        reason=ov.audit_notes or "Manual override preserved",
+                    )
+                except ValueError:
+                    pass
         return {
             "session_id": session.id,
             "registered_students": registered_count,
@@ -227,6 +300,34 @@ class SessionManager:
         for ctx in contexts:
             with ctx.lock:
                 self._register_student_in_pipeline(ctx.pipeline, student, db)
+
+    def sync_student_biometrics(self, student_id: str, db: Session) -> None:
+        """Refresh stored embeddings & consent state across any active sessions when updated."""
+        student = db.query(Student).filter(Student.id == student_id).first()
+        if not student:
+            return
+        enrolled_classrooms = {
+            row.classroom_id
+            for row in db.query(ClassroomStudent).filter(ClassroomStudent.student_id == student_id).all()
+        }
+        with self._lock:
+            contexts = [
+                ctx for ctx in self._sessions.values()
+                if ctx.classroom_id in enrolled_classrooms or student_id in ctx.pipeline.face_matcher.registry
+            ]
+        for ctx in contexts:
+            with ctx.lock:
+                pipe = ctx.pipeline
+                # Purge cached track associations for this student so new reference takes effect cleanly
+                for tid, sid in list(pipe.track_to_student.items()):
+                    if sid == student_id:
+                        pipe.track_to_student.pop(tid, None)
+                        pipe.track_identity_confidence.pop(tid, None)
+                        pipe._track_face_ema.pop(tid, None)
+                pipe._recently_lost_verified = [
+                    item for item in pipe._recently_lost_verified if item.get("student_id") != student_id
+                ]
+                self._register_student_in_pipeline(pipe, student, db)
 
     def process_frame(
         self,
@@ -283,23 +384,37 @@ class SessionManager:
                     annotated = cv2.resize(annotated, ctx.recorded_frame_size)
                 ctx.video_writer.write(annotated)
 
-        sec_bin = int(timestamp)
-        for obs in result["observations"]:
-            student_id = obs.get("student_id")
-            if not student_id or not obs.get("is_verified"):
-                continue
+            ok_jpg, encoded_jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            jpg_bytes = encoded_jpg.tobytes() if ok_jpg else None
+            with ctx.preview_lock:
+                ctx.latest_result = result
+                if jpg_bytes is not None:
+                    ctx.latest_annotated_jpeg = jpg_bytes
+                    ctx.annotated_history.append((int(result["frame_idx"]), jpg_bytes, result))
 
-            # Avoid duplicate PresenceObservation for same (session, student, time_bin_second)
-            existing_presence = (
-                db.query(PresenceObservation)
+        sec_bin = int(timestamp)
+        verified_obs = [
+            obs for obs in result["observations"]
+            if obs.get("student_id") and obs.get("is_verified")
+        ]
+        existing_presence_ids = set()
+        if verified_obs:
+            verified_ids = list({obs["student_id"] for obs in verified_obs})
+            existing_rows = (
+                db.query(PresenceObservation.student_id)
                 .filter(
                     PresenceObservation.session_id == session_id,
-                    PresenceObservation.student_id == student_id,
                     PresenceObservation.time_bin_second == sec_bin,
+                    PresenceObservation.student_id.in_(verified_ids),
                 )
-                .first()
+                .all()
             )
-            if not existing_presence:
+            existing_presence_ids = {row[0] for row in existing_rows}
+
+        for obs in verified_obs:
+            student_id = obs["student_id"]
+            if student_id not in existing_presence_ids:
+                existing_presence_ids.add(student_id)
                 db.add(
                     PresenceObservation(
                         session_id=session_id,
@@ -348,18 +463,42 @@ class SessionManager:
                 db.close()
 
         source_clean = str(source).strip()
-        cap_source: Any = int(source_clean) if source_clean.isdigit() else source_clean
+        is_digit_source = source_clean.isdigit()
+        if not is_digit_source and Path(source_clean).is_dir():
+            ctx.video_error = (
+                f"Unable to open video source: '{source_clean}' is a directory. "
+                "Provide a full video file path (e.g. ...\\clips\\clip1.mp4) or camera index '0'."
+            )
+            raise RuntimeError(ctx.video_error)
+        cap_source: Any = int(source_clean) if is_digit_source else source_clean
         cap = cv2.VideoCapture(cap_source)
         if not cap.isOpened():
             ctx.video_error = f"Unable to open video source: {source}"
             raise RuntimeError(ctx.video_error)
 
         is_file_source = (not source_clean.isdigit()) and (cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) > 0
+        src_total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) if is_file_source else 0
         fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         if fps <= 0:
             fps = 25.0
 
-        ctx.is_processing_video = True
+        if max_frames is not None and src_total_frames > 0:
+            target_total: Optional[int] = min(int(max_frames), src_total_frames)
+        elif max_frames is not None:
+            target_total = int(max_frames)
+        elif src_total_frames > 0:
+            target_total = src_total_frames
+        else:
+            target_total = None
+
+        with ctx.preview_lock:
+            ctx.video_error = None
+            ctx.is_processing_video = True
+            ctx.video_frames_processed = 0
+            ctx.video_total_frames = target_total
+            ctx.video_fps = float(fps)
+            ctx.annotated_history.clear()
+
         frames_processed = 0
         start_wall = time.time()
         last_ts: Optional[float] = None
@@ -396,11 +535,74 @@ class SessionManager:
                     db.close()
 
                 frames_processed += 1
+                with ctx.preview_lock:
+                    ctx.video_frames_processed = frames_processed
         finally:
             cap.release()
-            ctx.is_processing_video = False
+            with ctx.preview_lock:
+                ctx.is_processing_video = False
 
-        return {"session_id": session_id, "frames_processed": frames_processed}
+        with ctx.preview_lock:
+            latest = ctx.latest_result
+
+        return {
+            "session_id": session_id,
+            "frames_processed": frames_processed,
+            "latest_frame": latest,
+        }
+
+    def get_latest_frame_state(self, session_id: str) -> Dict[str, Any]:
+        """Return non-blocking snapshot of latest processed frame and video progress."""
+        ctx = self.get_context(session_id)
+        if not ctx:
+            return {
+                "session_id": session_id,
+                "is_processing_video": False,
+                "frames_processed": 0,
+                "total_frames": None,
+                "video_fps": 5.0,
+                "has_image": False,
+                "available_frames": [],
+                "latest_frame": None,
+                "video_error": None,
+            }
+        with ctx.preview_lock:
+            return {
+                "session_id": session_id,
+                "is_processing_video": ctx.is_processing_video,
+                "frames_processed": ctx.video_frames_processed,
+                "total_frames": ctx.video_total_frames,
+                "video_fps": ctx.video_fps,
+                "has_image": ctx.latest_annotated_jpeg is not None,
+                "available_frames": [item[0] for item in ctx.annotated_history],
+                "latest_frame": ctx.latest_result,
+                "video_error": ctx.video_error,
+            }
+
+    def get_annotated_frame_jpeg(self, session_id: str, frame_idx: Optional[int] = None) -> Optional[bytes]:
+        """Fetch latest or specific annotated JPEG bytes without blocking frame inference."""
+        ctx = self.get_context(session_id)
+        if not ctx:
+            return None
+        with ctx.preview_lock:
+            if frame_idx is None:
+                return ctx.latest_annotated_jpeg
+            for f_idx, jpg_bytes, _ in reversed(ctx.annotated_history):
+                if f_idx == frame_idx:
+                    return jpg_bytes
+            return None
+
+    def get_video_frames_timeline(self, session_id: str) -> Dict[str, Any]:
+        """Return cached frame telemetry timeline for in-browser annotated clip replay."""
+        ctx = self.get_context(session_id)
+        if not ctx:
+            return {"session_id": session_id, "video_fps": 5.0, "frames": []}
+        with ctx.preview_lock:
+            return {
+                "session_id": session_id,
+                "video_fps": ctx.video_fps,
+                "frames": [item[2] for item in ctx.annotated_history],
+            }
 
     def _persist_attendance_records(
         self,
@@ -477,6 +679,11 @@ class SessionManager:
                     ctx.video_writer.release()
                     ctx.video_writer = None
 
+                with ctx.preview_lock:
+                    ctx.annotated_history.clear()
+                    ctx.latest_annotated_jpeg = None
+                    ctx.latest_result = None
+
                 ctx.pipeline.close()
 
             with self._lock:
@@ -537,6 +744,10 @@ class SessionManager:
                 if ctx.video_writer is not None:
                     ctx.video_writer.release()
                     ctx.video_writer = None
+                with ctx.preview_lock:
+                    ctx.annotated_history.clear()
+                    ctx.latest_annotated_jpeg = None
+                    ctx.latest_result = None
                 ctx.pipeline.close()
 
 

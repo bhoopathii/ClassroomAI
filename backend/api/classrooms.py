@@ -9,7 +9,7 @@ from typing import List, Optional
 from datetime import datetime
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -24,6 +24,9 @@ from ..schemas.schemas import (
 )
 from ..services.auth_service import decode_access_token, hash_password
 from ..services.session_manager import RECORDED_SESSIONS_DIR, session_manager
+
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
+MAX_VIDEO_UPLOAD_BYTES = 300 * 1024 * 1024  # 300 MB
 
 router = APIRouter(prefix="/classrooms", tags=["Classrooms"])
 
@@ -221,7 +224,7 @@ async def process_session_frame(
 
 
 @router.post("/sessions/{session_id}/process-video")
-def process_session_video(
+async def process_session_video(
     session_id: str,
     source: Optional[str] = None,
     max_frames: Optional[int] = None,
@@ -236,7 +239,8 @@ def process_session_video(
     classroom = db.query(Classroom).filter(Classroom.id == session.classroom_id).first()
     video_source = source or (classroom.camera_source if classroom else "0")
     try:
-        return session_manager.process_video_source(
+        return await run_in_threadpool(
+            session_manager.process_video_source,
             session_id=session_id,
             source=video_source,
             db_factory=SessionLocal,
@@ -244,6 +248,45 @@ def process_session_video(
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/sessions/{session_id}/latest-frame")
+def get_latest_session_frame(session_id: str, db: Session = Depends(get_db)):
+    """Poll latest processed frame telemetry and video processing progress."""
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return session_manager.get_latest_frame_state(session_id)
+
+
+@router.get("/sessions/{session_id}/latest-frame.jpg")
+def get_latest_session_frame_image(
+    session_id: str,
+    frame_idx: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    """Serve the latest or requested annotated JPEG frame for live monitoring preview."""
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    jpg_bytes = session_manager.get_annotated_frame_jpeg(session_id, frame_idx=frame_idx)
+    if jpg_bytes is None:
+        raise HTTPException(status_code=404, detail="No processed frame available yet.")
+    cache_header = "private, max-age=60" if frame_idx is not None else "no-store"
+    return Response(
+        content=jpg_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": cache_header},
+    )
+
+
+@router.get("/sessions/{session_id}/video-frames")
+def get_session_video_frames(session_id: str, db: Session = Depends(get_db)):
+    """Return cached per-frame telemetry timeline for in-browser replay of analyzed clips."""
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return session_manager.get_video_frames_timeline(session_id)
 
 
 @router.post("/sessions/{session_id}/upload-video")
@@ -259,10 +302,21 @@ async def upload_and_process_video(
     if session.status != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"Session is already {session.status}.")
 
-    suffix = os.path.splitext(file.filename or "upload.mp4")[1] or ".mp4"
+    safe_name = os.path.basename(file.filename or "upload.mp4")
+    suffix = os.path.splitext(safe_name)[1].lower() or ".mp4"
+    if suffix not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported video format '{suffix}'. Allowed: {sorted(ALLOWED_VIDEO_EXTENSIONS)}.",
+        )
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
+    if len(content) > MAX_VIDEO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded video exceeds 300 MB size limit.")
+
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
     try:
-        content = await file.read()
         tmp.write(content)
         tmp.close()
         return await run_in_threadpool(
